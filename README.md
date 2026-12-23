@@ -3,6 +3,8 @@
 世界で起きている自然現象と人間の活動を、3D の地球儀で観察する非商用の個人サイトです。
 地震の注意喚起や予知のサービスではありません。
 
+公開先：<https://planet-observatory.kisik-personal-lab.workers.dev>
+
 | 観測モード | レイヤー |
 |---|---|
 | 自然科学編（Earth Observatory） | 気象観測用風船、地震、オーロラ予測 |
@@ -88,6 +90,6 @@ wrangler deploy
 
 取得先と条件は [Issue #1](https://github.com/kisik-nskm/Planet_Observatory/issues/1) の「5. 今後の追加データレイヤー候補」にあります。
 
-- 自然科学編：人工衛星、太陽風と地磁気、自然放射線、深海の音、シャチの声、深海の映像、漂流ブイ、雷、火災と熱異常、衛星の電波、宇宙線、短波の電波、雲の画像
-- 社会科学編：研究活動、通信量と障害、インターネットの経路、電力需要、英国の電力の周波数、フィンランドの道路維持管理・船舶・鉄道、ダブリンの騒音と空気質、メルボルンの歩行者、パリのレンタサイクル
-- 起票済み：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)、[見出しの日本語表示](https://github.com/kisik-nskm/Planet_Observatory/issues/4)、[月ごとの地表の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/5)
+- 自然科学編：[人工衛星](https://github.com/kisik-nskm/Planet_Observatory/issues/9)、[太陽風と地磁気](https://github.com/kisik-nskm/Planet_Observatory/issues/10)、[自然放射線](https://github.com/kisik-nskm/Planet_Observatory/issues/11)、[深海の音](https://github.com/kisik-nskm/Planet_Observatory/issues/12)、[シャチの声](https://github.com/kisik-nskm/Planet_Observatory/issues/13)、[深海の映像](https://github.com/kisik-nskm/Planet_Observatory/issues/14)、[漂流ブイ](https://github.com/kisik-nskm/Planet_Observatory/issues/15)、[雷](https://github.com/kisik-nskm/Planet_Observatory/issues/16)、[火災と熱異常](https://github.com/kisik-nskm/Planet_Observatory/issues/17)、[衛星の電波](https://github.com/kisik-nskm/Planet_Observatory/issues/18)、[宇宙線](https://github.com/kisik-nskm/Planet_Observatory/issues/19)、[短波の電波](https://github.com/kisik-nskm/Planet_Observatory/issues/20)、[雲の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/21)
+- 社会科学編：[研究活動](https://github.com/kisik-nskm/Planet_Observatory/issues/22)、[通信量と障害](https://github.com/kisik-nskm/Planet_Observatory/issues/23)、[インターネットの経路](https://github.com/kisik-nskm/Planet_Observatory/issues/24)、[電力需要](https://github.com/kisik-nskm/Planet_Observatory/issues/25)、[英国の電力の周波数](https://github.com/kisik-nskm/Planet_Observatory/issues/26)、[フィンランドの道路維持管理](https://github.com/kisik-nskm/Planet_Observatory/issues/27)、[フィンランドの船舶と鉄道](https://github.com/kisik-nskm/Planet_Observatory/issues/28)、[ダブリンの騒音と空気質](https://github.com/kisik-nskm/Planet_Observatory/issues/29)、[メルボルンの歩行者](https://github.com/kisik-nskm/Planet_Observatory/issues/30)、[パリのレンタサイクル](https://github.com/kisik-nskm/Planet_Observatory/issues/31)
+- 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)、[見出しの日本語表示](https://github.com/kisik-nskm/Planet_Observatory/issues/4)、[月ごとの地表の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/5)
