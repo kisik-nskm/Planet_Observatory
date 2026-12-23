@@ -1,0 +1,163 @@
+import type { Article } from './news.ts';
+
+export type Mode = 'earth' | 'humanity';
+/** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
+export type Shape = 'orb' | 'ring' | 'diamond' | 'target';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'news' | 'wiki' | 'osm';
+
+/** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
+export type Phase = 'loading' | 'ok' | 'late' | 'error';
+
+export interface Link {
+  text: string;
+  url: string;
+  note?: string;
+}
+
+/** 吹き出し1つ分。counts は棒グラフにする論調ごとの件数。 */
+export interface Comment {
+  /** 同じ記事を見分ける値。無いときは text を使う。 */
+  id?: string;
+  kicker: string;
+  text: string;
+  color?: string;
+  /** text の前に出す点の色。報道の見出しの論調に使う。 */
+  tone?: string;
+  counts?: number[];
+}
+
+/** 地球儀の点、または一覧の1行。場所が分からないものは lat と lon が null。 */
+export interface Item {
+  layer: LayerId;
+  id: string;
+  title: string;
+  summary: string;
+  lat: number | null;
+  lon: number | null;
+  /** 観測・登録の時刻（ミリ秒） */
+  at: number;
+  timeLabel: string;
+  color: string;
+  /** 点の半径（度） */
+  radius: number;
+  altitudeKm?: number;
+  depthKm?: number;
+  magnitude?: number;
+  /** 1つの点にまとめた報道の件数 */
+  reports?: number;
+  /** 地球儀の点から浮かび上がる文。小さい字の kicker と、本文の text。 */
+  comments?: Comment[];
+  /** 点の円の中の色の割合。報道の論調の内訳に使う。 */
+  shares?: { color: string; count: number }[];
+  facts: [string, string][];
+  links: Link[];
+  note?: string;
+}
+
+export interface Aurora {
+  /** 経度 0〜359 × 緯度 -90〜90 の予測強度 */
+  grid: Uint8Array;
+  observed: number;
+  forecast: number;
+  receivedAt: number;
+}
+
+export interface LayerState {
+  phase: Phase;
+  /** 最後に取得できた時刻（ミリ秒） */
+  receivedAt: number | null;
+  /** 画面を開いてから、初めて取得できた時刻（ミリ秒） */
+  since: number | null;
+  live: boolean;
+  /** 取得の途中か、提供元が指定した時間を待っている。「再試行」を受け付けない。 */
+  waiting: boolean;
+  items: Item[];
+  /** 続けて受信した風船の、これまでの位置。古い順。 */
+  tracks?: Map<string, Item[]>;
+  /** 受信したオーロラ予測。古い順。 */
+  auroras?: Aurora[];
+  /** 報道の記事。items の代わりに使う。 */
+  articles?: Article[];
+  /** 点にできないものの件数。見出しと、名前ごとの件数。 */
+  tally?: { title: string; rows: [string, number][] };
+}
+
+export interface LayerInfo {
+  id: LayerId;
+  mode: Mode;
+  name: string;
+  shape: Shape;
+  /** タブと吹き出しに出す短い名前 */
+  tab: string;
+  kind: '観測値' | '予測値' | '機械分類' | '編集の記録';
+  source: string;
+  sourceUrl: string;
+  license: string;
+  licenseUrl: string;
+  intervalText: string;
+  about: string;
+  /** 通信量が多いレイヤーの説明。OFF のときも出す。 */
+  traffic?: string;
+  unit: string;
+}
+
+export const LAYERS: LayerInfo[] = [
+  {
+    id: 'sonde', mode: 'earth', name: '気象観測用風船', shape: 'orb', tab: '風船', kind: '観測値', unit: '機',
+    source: 'SondeHub', sourceUrl: 'https://sondehub.org/',
+    license: 'CC BY-SA 2.0', licenseUrl: 'https://creativecommons.org/licenses/by-sa/2.0/',
+    intervalText: '開いたときに1回、選んだ風船は続けて受信',
+    about: '高さは20倍で表示。値は校正されていないことがあります。',
+  },
+  {
+    id: 'quake', mode: 'earth', name: '地震', shape: 'target', tab: '地震', kind: '観測値', unit: '件',
+    source: 'USGS', sourceUrl: 'https://earthquake.usgs.gov/earthquakes/feed/',
+    license: '米国政府の公開データ', licenseUrl: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php',
+    intervalText: '1分ごと',
+    about: '過去1時間。円の大きさはマグニチュード、色は震源の深さ。',
+  },
+  {
+    id: 'aurora', mode: 'earth', name: 'オーロラ予測', shape: 'orb', tab: 'オーロラ', kind: '予測値', unit: '',
+    source: 'NOAA SWPC', sourceUrl: 'https://www.swpc.noaa.gov/products/aurora-30-minute-forecast',
+    license: 'パブリックドメイン', licenseUrl: 'https://www.weather.gov/disclaimer',
+    intervalText: '5分ごと',
+    about: '予測の強さです。実際に見えているオーロラではありません。',
+  },
+  {
+    id: 'news', mode: 'humanity', name: '世界の報道', shape: 'ring', tab: '報道', kind: '機械分類', unit: '件',
+    source: 'GDELT', sourceUrl: 'https://www.gdeltproject.org/',
+    license: '出典を示せば自由に利用可', licenseUrl: 'https://www.gdeltproject.org/about.html',
+    intervalText: '15分ごと',
+    about: '英語の記事の見出しです。円の色の割合が、場所ごとの論調の内訳です。論調とキーワードは機械の読み取りで、誤りを含むことがあります。',
+  },
+  {
+    id: 'wiki', mode: 'humanity', name: 'Wikipedia の編集', shape: 'orb', tab: 'Wikipedia', kind: '編集の記録', unit: '件',
+    source: 'Wikimedia', sourceUrl: 'https://stream.wikimedia.org/',
+    license: 'CC BY-SA 4.0', licenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+    intervalText: '続けて受信',
+    about: '直近10分。記事が扱う場所に表示。編集した人の場所ではありません。',
+    traffic: '通信量は1時間に約270MB。',
+  },
+  {
+    id: 'osm', mode: 'humanity', name: 'OpenStreetMap の編集', shape: 'diamond', tab: 'OpenStreetMap', kind: '編集の記録', unit: '件',
+    source: 'OpenStreetMap', sourceUrl: 'https://www.openstreetmap.org/copyright',
+    license: 'ODbL 1.0', licenseUrl: 'https://opendatacommons.org/licenses/odbl/1-0/',
+    intervalText: '1分ごと',
+    about: '直近10分。世界中の人が共同で作る地図です。編集された範囲の中心に表示。編集した人の場所ではありません。',
+  },
+];
+
+/** Wikipedia と OpenStreetMap の編集を、点と一覧に出す長さ */
+export const RECENT_EDITS = 10 * 60_000;
+
+export const layerInfo = (id: LayerId): LayerInfo => LAYERS.find((layer) => layer.id === id)!;
+
+export const DEPTH_COLORS = { shallow: '#ffd166', middle: '#f0824a', deep: '#b79cf2' };
+export const depthColor = (km: number): string =>
+  km < 70 ? DEPTH_COLORS.shallow : km < 300 ? DEPTH_COLORS.middle : DEPTH_COLORS.deep;
+
+export const WIKI_COLOR = '#f2e38b';
+export const OSM_COLOR = '#8fe08f';
+export const SONDE_COLORS = ['#5fb0d3', '#9ad3e8', '#e9f8ff'];
+export const sondeColor = (km: number): string => SONDE_COLORS[km < 10 ? 0 : km < 20 ? 1 : 2];
+export const SONDE_EXAGGERATION = 20;

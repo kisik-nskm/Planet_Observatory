@@ -1,0 +1,8 @@
+{
+  "name": "planet-observatory",
+  "compatibility_date": "2026-10-23",
+  // 静的ファイルだけを配信する。プログラムは動かさないので、Workers のリクエスト数を使わない。
+  "assets": { "directory": "./dist" },
+  "workers_dev": true,
+  "preview_urls": false
+}

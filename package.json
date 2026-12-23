@@ -1,0 +1,30 @@
+{
+  "name": "planet-observatory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.24.0 || ^26.15.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p . && vite build",
+    "test": "node --test test/*.test.ts",
+    "check:sources": "node scripts/verify-sources.mjs"
+  },
+  "dependencies": {
+    "d3-geo": "3.1.2",
+    "globe.gl": "2.46.2",
+    "three": "0.187.0",
+    "topojson-client": "3.1.0",
+    "world-atlas": "2.0.2"
+  },
+  "devDependencies": {
+    "@types/d3-geo": "3.1.1",
+    "@types/geojson": "7946.0.16",
+    "@types/three": "0.187.0",
+    "@types/topojson-client": "3.1.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
+  }
+}
