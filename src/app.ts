@@ -152,9 +152,16 @@ export class App {
     this.#stage = stage;
     this.#comments = new Comments(stage, this.#globe, () => this.#open(), (item) => this.select(item, false));
     this.#setComments(!this.#globe.prefersStill);
-    new ResizeObserver(() => this.#place()).observe(stage);
+    // 地球を出せる幅が無いまま位置を決めると、カメラの位置が数値でなくなり、後で広げても戻らない。
+    let whole = false;
+    new ResizeObserver(() => {
+      this.#place();
+      const { left, right } = this.#open();
+      if (whole || right <= left) return;
+      this.#goWhole(true);
+      whole = true;
+    }).observe(stage);
     this.#setRotate(!this.#globe.prefersStill);
-    this.#goWhole(true);
     this.render();
   }
 
