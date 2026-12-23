@@ -1,0 +1,5 @@
+/*
+  X-Robots-Tag: noindex
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Content-Security-Policy: default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' https://api.v2.sondehub.org wss://ws-reader.v2.sondehub.org https://earthquake.usgs.gov https://services.swpc.noaa.gov https://data.gdeltproject.org https://stream.wikimedia.org https://*.wikipedia.org https://planet.openstreetmap.org https://osm-planet-eu-central-1.s3.dualstack.eu-central-1.amazonaws.com https://osm-planet-us-west-2.s3.dualstack.us-west-2.amazonaws.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'

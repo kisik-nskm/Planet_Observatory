@@ -1,0 +1,105 @@
+// 6つの提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 使い方： npm run check:sources
+//
+// 提供元に負担をかけないため、定期実行しない。人の名前や IP アドレスは出力しない。
+
+import { randomUUID } from 'node:crypto';
+import { parseAurora } from '../src/feeds/aurora.ts';
+import { changesetUrl, parseChangesets, parseSequence } from '../src/feeds/osm.ts';
+import { parseQuakes } from '../src/feeds/quake.ts';
+import { sondeItem } from '../src/feeds/sonde.ts';
+import { lookupUrl, parseEdit, parsePlaces } from '../src/feeds/wiki.ts';
+import { gkgUrl, parseGkg } from '../src/gdelt.ts';
+import { MqttConnection } from '../src/mqtt.ts';
+import { gunzip, unzipSingle } from '../src/unpack.ts';
+
+const HEADERS = { 'User-Agent': 'source-check/1.0', Origin: 'https://app.example.workers.dev' }; // 架空の配信元
+const LISTEN = 15_000;
+
+const received = [];
+async function get(url) {
+  const response = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(60_000) });
+  const body = await response.arrayBuffer();
+  received.push(`${response.status} ${body.byteLength.toLocaleString('ja-JP')}バイト ${new URL(response.url).host}`);
+  if (!response.ok) throw new Error(`${response.status} ${url}`);
+  if (!['*', HEADERS.Origin].includes(response.headers.get('access-control-allow-origin'))) throw new Error(`ブラウザーから読めない（CORS）： ${url}`);
+  return body;
+}
+const text = async (url) => new TextDecoder().decode(await get(url));
+const json = async (url) => JSON.parse(await text(url));
+const minutesAgo = (times) => `${Math.max(Math.round((Date.now() - times.reduce((a, b) => Math.max(a, b), 0)) / 60_000), 0)}分前`;
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+
+async function sondehub() {
+  const frames = Object.values(await json('https://api.v2.sondehub.org/sondes?last=1200'));
+  const items = frames.map(sondeItem).filter(Boolean);
+  const url = (await text('https://api.v2.sondehub.org/sondes/websocket')).trim().replace(/^"|"$/g, '');
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const messages = [];
+  const chosen = items.toSorted((a, b) => b.at - a.at)[0];
+  const topics = ['sondes-new/#', ...(chosen ? [`sondes/${chosen.id}`] : [])];
+  const controller = new AbortController();
+  const connection = new MqttConnection(url, `source-check-${randomUUID()}`, topics, controller.signal, resolve, (_, body) => messages.push(body));
+  connection.closed.catch(reject);
+  await promise;
+  await new Promise((done) => setTimeout(done, LISTEN));
+  controller.abort();
+  return { 風船: frames.length, 読めた数: items.length, 新しさ: items.length > 0 ? minutesAgo(items.map(({ at }) => at)) : 'なし', 選んだ1機の受信: `${messages.length}回（15秒）` };
+}
+
+async function usgs() {
+  const feed = await json('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson');
+  return { 配信された数: feed.features.length, 読めた地震: parseQuakes(feed).length, 新しさ: minutesAgo([feed.metadata.generated]) };
+}
+
+async function noaa() {
+  const { grid, observed, forecast } = parseAurora(await json('https://services.swpc.noaa.gov/json/ovation_aurora_latest.json'), Date.now());
+  const strongest = grid.reduce((a, b) => Math.max(a, b), 0);
+  check(strongest > 0, 'オーロラの値がすべて0');
+  return { 最大の値: strongest, 観測: new Date(observed).toISOString(), 予測: new Date(forecast).toISOString() };
+}
+
+async function gdelt() {
+  const url = gkgUrl(await text('https://data.gdeltproject.org/gdeltv2/lastupdate.txt'));
+  const articles = parseGkg(await unzipSingle(await get(url)));
+  check(articles.length > 0, '記事を読めない');
+  return { 記事: articles.length, 座標のある記事: articles.filter(({ lat }) => lat !== null).length, 新しさ: minutesAgo(articles.map(({ at }) => at)) };
+}
+
+async function wikimedia() {
+  const edits = [];
+  let events = 0;
+  let rest = '';
+  const response = await fetch('https://stream.wikimedia.org/v2/stream/recentchange', { headers: { ...HEADERS, Accept: 'text/event-stream' } });
+  check(response.ok, `${response.status} stream.wikimedia.org`);
+  const end = Date.now() + LISTEN;
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop();
+    for (const line of lines.filter((each) => each.startsWith('data: '))) {
+      events += 1;
+      const edit = parseEdit(JSON.parse(line.slice(6)));
+      if (edit && !edit.bot) edits.push(edit);
+    }
+    if (Date.now() > end) break; // 読むのをやめると、接続も閉じる
+  }
+  const [[lang, list]] = Object.entries(Object.groupBy(edits, (edit) => edit.lang)).sort((a, b) => b[1].length - a[1].length);
+  const places = parsePlaces(await json(lookupUrl(lang, [...new Set(list.map(({ title }) => title))].slice(0, 50))));
+  return { 受信: `${events}回（15秒）`, 'Bot を除く記事の編集': edits.length, 座標の照会: `${lang} ${places.size}記事のうち ${[...places.values()].filter(Boolean).length}記事に座標` };
+}
+
+async function osm() {
+  const sequence = parseSequence(await text('https://planet.openstreetmap.org/replication/changesets/state.yaml'));
+  const changesets = parseChangesets(await gunzip(await get(changesetUrl(sequence))));
+  check(changesets.length > 0, '編集を読めない');
+  return { sequence, 範囲のある編集: changesets.length, 新しさ: minutesAgo(changesets.map(({ at }) => at)) };
+}
+
+const sources = { sondehub, usgs, noaa, gdelt, wikimedia, osm };
+const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
+Object.keys(sources).forEach((name, index) => {
+  const { status, value, reason } = results[index];
+  console.log(`${status === 'fulfilled' ? '正常' : '失敗'}： ${name}`, value ?? reason.message);
+});
+console.log(`\n応答\n${received.sort().join('\n')}`);
+process.exit(results.every(({ status }) => status === 'fulfilled') ? 0 : 1);

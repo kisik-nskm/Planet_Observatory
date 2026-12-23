@@ -1,0 +1,441 @@
+import Globe, { type GlobeInstance } from 'globe.gl';
+import { geoEquirectangular, geoGraticule10, geoPath } from 'd3-geo';
+import {
+  CanvasTexture, DataTexture, LinearFilter, RedFormat, RepeatWrapping,
+  SRGBColorSpace, ShaderMaterial, TextureLoader, UnsignedByteType, Vector3, type Camera, type PerspectiveCamera,
+} from 'three';
+import { feature, mesh } from 'topojson-client';
+import type { GeometryCollection, Topology } from 'topojson-specification';
+import dayUrl from './assets/earth-day.jpg';
+import nightUrl from './assets/earth-night.jpg';
+import { SONDE_EXAGGERATION, layerInfo, type Aurora, type Item } from './model.ts';
+import { Lights, type Light } from './points.ts';
+import { Sky } from './sky.ts';
+import { subsolarPoint } from './time.ts';
+
+const EARTH_RADIUS_KM = 6371;
+const HOME = { lat: 24, lng: 138, altitude: 2.4 };
+/** 自動回転の速さ。1周は約2分50秒。 */
+const SPEED = 0.35;
+const TOKYO = { lat: 35.68, lng: 139.77, altitude: 0.55 };
+
+const vertexShader = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vNormalWorld;
+  varying vec3 vWorld;
+  void main() {
+    vUv = uv;
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    vWorld = world.xyz;
+    vNormalWorld = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * world;
+  }
+`;
+
+// uMap の赤は陸、緑は海岸線と国境、青は経緯線。uDay と uNight は NASA の画像で、読み込むまでは uMap だけで描く。
+const fragmentShader = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform sampler2D uDay;
+  uniform sampler2D uNight;
+  uniform float uPhoto;
+  uniform sampler2D uAurora;
+  uniform float uAuroraOn;
+  uniform vec3 uSunDirection;
+  varying vec2 vUv;
+  varying vec3 vNormalWorld;
+  varying vec3 vWorld;
+  void main() {
+    vec3 map = texture2D(uMap, vUv).rgb;
+    vec3 normal = normalize(vNormalWorld);
+    vec3 view = normalize(cameraPosition - vWorld);
+    float sun = dot(normal, uSunDirection);
+    float facing = max(dot(normal, view), 0.0);
+
+    vec3 ground = mix(vec3(0.012, 0.045, 0.085), vec3(0.16, 0.19, 0.12), map.r);
+    ground = mix(ground, texture2D(uDay, vUv).rgb, uPhoto);
+
+    // 太陽が低いほど光が大気を長く通り、青が減って赤みが残る。
+    float path = 1.0 / (max(sun, 0.0) + 0.05);
+    vec3 sunlight = exp(-vec3(0.020, 0.058, 0.135) * path) * max(sun, 0.0) * 1.55;
+    vec3 skylight = vec3(0.050, 0.085, 0.150) * smoothstep(-0.18, 0.25, sun);
+    vec3 color = ground * (sunlight + skylight);
+
+    // 海面に映る太陽。
+    vec3 half3 = normalize(uSunDirection + view);
+    float gloss = max(dot(normal, half3), 0.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(view, half3), 0.0), 5.0);
+    float glint = (pow(gloss, 260.0) * 7.0 + pow(gloss, 44.0) * 0.40) * fresnel * 2.6;
+    color += sunlight * glint * (1.0 - map.r);
+
+    // 夜側は、月明かりほどの地面と街の明かり。
+    float night = 1.0 - smoothstep(-0.16, 0.04, sun);
+    vec3 lamps = max(texture2D(uNight, vUv).rgb - vec3(0.018, 0.026, 0.052), 0.0) * uPhoto;
+    color += night * (ground * vec3(0.050, 0.066, 0.100) + map.r * vec3(0.0045, 0.0065, 0.0100) + lamps * vec3(1.75, 1.35, 0.85));
+
+    color += map.g * mix(vec3(0.030, 0.045, 0.055), vec3(0.10, 0.12, 0.12), smoothstep(-0.1, 0.2, sun));
+    color += map.b * 0.010;
+
+    // 縁に近いほど厚く見える大気。
+    float rim = pow(1.0 - facing, 3.2);
+    vec3 air = mix(vec3(0.62, 0.27, 0.13), vec3(0.20, 0.44, 0.95), smoothstep(-0.04, 0.20, sun));
+    color += rim * air * smoothstep(-0.12, 0.24, sun) * 0.6 + pow(1.0 - facing, 2.0) * vec3(0.02, 0.05, 0.11) * smoothstep(0.0, 0.6, sun);
+    color = 1.0 - exp(-color * 1.65);
+
+    float aurora = texture2D(uAurora, vUv).r * 255.0 / 100.0 * uAuroraOn;
+    float glow = smoothstep(0.02, 0.45, aurora);
+    color = mix(color, mix(vec3(0.10, 0.62, 0.42), vec3(0.78, 1.0, 0.62), glow), min(glow * 1.5, 0.85));
+    gl_FragColor = vec4(color, 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
+function drawMap(world: Topology): CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4096;
+  canvas.height = 2048;
+  const context = canvas.getContext('2d')!;
+  const projection = geoEquirectangular().translate([2048, 1024]).scale(4096 / (2 * Math.PI)).precision(0.1);
+  const path = geoPath(projection, context);
+  context.fillStyle = '#000';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.globalCompositeOperation = 'lighter';
+  context.fillStyle = '#f00';
+  context.beginPath();
+  path(feature(world, world.objects.land));
+  context.fill();
+  context.strokeStyle = '#0f0';
+  context.lineWidth = 1.6;
+  context.beginPath();
+  path(mesh(world, world.objects.countries as GeometryCollection));
+  context.stroke();
+  context.strokeStyle = '#00f';
+  context.lineWidth = 1.2;
+  context.beginPath();
+  path(geoGraticule10());
+  context.stroke();
+  const texture = new CanvasTexture(canvas);
+  texture.anisotropy = 8;
+  return texture;
+}
+
+interface Mark {
+  lat: number;
+  lng: number;
+  color: string;
+  radius: number;
+  altitude: number;
+}
+
+export class GlobeView {
+  readonly #globe: GlobeInstance;
+  readonly #material: ShaderMaterial;
+  readonly #still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  readonly #element: HTMLElement;
+  readonly #ringMarks = new Map<string, Mark>();
+  readonly #spots = new WeakMap<Item, Light>();
+  readonly #point = new Vector3();
+  readonly #label = document.createElement('div');
+  readonly #strings = new WeakMap<Item, Mark>();
+  readonly #sky = new Sky();
+  readonly #lights = new Lights(this.#still);
+  #slow = 0;
+  #placed: Item[] = [];
+  #selected: Item | null = null;
+
+  constructor(element: HTMLElement, world: Topology, onPick: (item: Item) => void) {
+    this.#element = element;
+    const empty = new DataTexture(new Uint8Array(1), 1, 1, RedFormat, UnsignedByteType);
+    empty.needsUpdate = true;
+    this.#material = new ShaderMaterial({
+      vertexShader,
+      fragmentShader,
+      uniforms: {
+        uMap: { value: drawMap(world) },
+        uAurora: { value: empty },
+        uAuroraOn: { value: 0 },
+        uDay: { value: empty },
+        uNight: { value: empty },
+        uPhoto: { value: 0 },
+        uSunDirection: { value: this.#sky.direction },
+      },
+    });
+    this.#loadPhotos();
+
+    this.#globe = new Globe(element, { animateIn: false, waitForGlobeReady: false })
+      .backgroundColor('#00000000')
+      .globeMaterial(this.#material)
+      .showAtmosphere(false)
+      .enablePointerInteraction(false)
+      .pointLat('lat').pointLng('lng').pointColor('color').pointRadius('radius').pointAltitude('altitude')
+      .pointResolution(6).pointsTransitionDuration(0)
+      .pathPointLat((item: Item) => item.lat!).pathPointLng((item: Item) => item.lon!).pathPointAlt((item: Item) => this.#altitude(item))
+      .pathColor(() => '#ffffff').pathTransitionDuration(0)
+      .ringLat('lat').ringLng('lng').ringAltitude(0.003).ringMaxRadius('radius')
+      .ringPropagationSpeed(1.6).ringRepeatPeriod(1500)
+      .ringColor((mark: object) => {
+        // 色の値は整数、透明度は小数点以下2桁で書く。それ以外は three-globe が読めず、描画が止まる。
+        const value = Number.parseInt((mark as Mark).color.slice(1), 16);
+        const rgb = [value >> 16, (value >> 8) & 255, value & 255].join(',');
+        return (t: number) => `rgba(${rgb},${(Math.max(1 - t, 0) * 0.9).toFixed(2)})`;
+      });
+
+    this.#globe.scene().add(this.#sky.group, this.#lights.object);
+    this.#listen(onPick);
+    const controls = this.#globe.controls();
+    controls.autoRotateSpeed = SPEED;
+    controls.minDistance = 118;
+    controls.maxDistance = 800;
+    this.#globe.pointOfView(HOME, 0);
+    new ResizeObserver(() => {
+      this.#globe.width(element.clientWidth).height(element.clientHeight);
+    }).observe(element);
+  }
+
+  #key(item: Item): string {
+    return `${item.layer}:${item.id}`;
+  }
+
+  /** 点を選べるようにする。引きずって地球を回したときは選ばない。 */
+  #listen(onPick: (item: Item) => void): void {
+    const element = this.#element;
+    this.#label.className = 'globe-label';
+    this.#label.hidden = true;
+    element.append(this.#label);
+    let from: { x: number; y: number } | null = null;
+    element.addEventListener('pointermove', ({ clientX, clientY, pointerType, buttons }) => {
+      const item = pointerType === 'mouse' && buttons === 0 ? this.#nearest(clientX, clientY, 12) : null;
+      element.classList.toggle('over', item !== null);
+      this.#label.hidden = item === null;
+      if (!item) return;
+      const { left, top, width } = element.getBoundingClientRect();
+      this.#label.textContent = item.title;
+      this.#label.style.translate = clientX - left > width / 2 ? '-100% 0' : '';
+      this.#label.style.left = `${clientX - left}px`;
+      this.#label.style.top = `${clientY - top + 22}px`;
+    });
+    element.addEventListener('pointerleave', () => { this.#label.hidden = true; });
+    element.addEventListener('pointerdown', ({ clientX, clientY }) => { from = { x: clientX, y: clientY }; this.#label.hidden = true; });
+    element.addEventListener('click', ({ clientX, clientY, pointerType }) => {
+      if (!from || Math.hypot(clientX - from.x, clientY - from.y) > 6) return;
+      const item = this.#nearest(clientX, clientY, pointerType === 'touch' ? 22 : 12);
+      if (item) onPick(item);
+    });
+  }
+
+  /** 画面上の位置から reach ピクセル以内で、最も近い点。地球の裏側の点は選ばない。 */
+  #nearest(clientX: number, clientY: number, reach: number): Item | null {
+    const { left, top, width, height } = this.#element.getBoundingClientRect();
+    const camera = this.#globe.camera();
+    let best: Item | null = null;
+    let closest = reach;
+    for (const item of this.#placed) {
+      const point = this.#project(item, camera, width, height);
+      const distance = point ? Math.hypot(point.x - (clientX - left), point.y - (clientY - top)) : Infinity;
+      if (distance <= closest) [best, closest] = [item, distance];
+    }
+    return best;
+  }
+
+  /** 指定した幅の中で、地球の左右が切れない高さ。 */
+  #wholeAltitude(width: number): number {
+    const aspect = width / Math.max(this.#element.clientHeight, 1);
+    const half = Math.atan(Math.tan(25 * Math.PI / 180) * aspect);
+    return Math.max(HOME.altitude, 1.08 / Math.sin(half) - 1);
+  }
+
+  /** 左右の画面部品を除いた範囲の中央に地球を出す。 */
+  offset(x: number, y: number): void {
+    this.#globe.globeOffset([x, y]);
+    // globe.gl がカメラへ伝えるのは少し後になる。すぐ後に点の位置を調べられるように、同じ値を直接伝える。
+    const { clientWidth, clientHeight } = this.#element;
+    (this.#globe.camera() as PerspectiveCamera).setViewOffset(clientWidth, clientHeight, -x, -y, clientWidth, clientHeight);
+  }
+
+  setSun(at: number): void {
+    const { lat, lon } = subsolarPoint(at);
+    this.#sky.setDirection(this.#globe.getCoords(lat, lon, 0));
+  }
+
+  /** 昼と夜の画像がそろってから切り替える。読み込めないときは、陸と海の色だけで描き続ける。 */
+  async #loadPhotos(): Promise<void> {
+    const loader = new TextureLoader();
+    try {
+      const [day, night] = await Promise.all([loader.loadAsync(dayUrl), loader.loadAsync(nightUrl)]);
+      for (const texture of [day, night]) {
+        texture.colorSpace = SRGBColorSpace;
+        texture.wrapS = RepeatWrapping;
+        texture.anisotropy = 8;
+      }
+      const { uDay, uNight, uPhoto } = this.#material.uniforms;
+      uDay.value = day;
+      uNight.value = night;
+      uPhoto.value = 1;
+    } catch {
+      console.warn('地球の画像を読み込めませんでした');
+    }
+  }
+
+  /** 太陽が画面のどこにあるか。画面の後ろ側にあるときは null。 */
+  sunPoint(): { x: number; y: number } | null {
+    const sun = this.#sky.sunPosition;
+    const camera = this.#globe.camera().position;
+    if (sun.clone().sub(camera).dot(camera) > 0) return null;
+    const { lat, lng, altitude } = this.#globe.toGeoCoords(sun);
+    return this.#globe.getScreenCoords(lat, lng, altitude);
+  }
+
+  #altitude(item: Item): number {
+    return item.altitudeKm === undefined ? 0.004 : Math.max(item.altitudeKm, 0) / EARTH_RADIUS_KM * SONDE_EXAGGERATION;
+  }
+
+  /** 点が画面のどこにあるか。地球の裏側と縁の近くは null。 */
+  screenPoint(item: Item): { x: number; y: number } | null {
+    return item.lat === null || item.lon === null ? null : this.#project(item, this.#globe.camera(), this.#element.clientWidth, this.#element.clientHeight);
+  }
+
+  #project(item: Item, camera: Camera, width: number, height: number): { x: number; y: number } | null {
+    const point = this.#point.copy(this.#spot(item).position as Vector3);
+    const distance = camera.position.length();
+    if (point.dot(camera.position) / (point.length() * distance) < 100 / distance + 0.1) return null;
+    point.project(camera);
+    return { x: (point.x + 1) / 2 * width, y: (1 - point.y) / 2 * height };
+  }
+
+  /** 吹き出しが出ている点を光らせる。value は0から1。 */
+  glow(item: Item, value: number): void {
+    this.#lights.glow(this.#key(item), value);
+  }
+
+  setAurora(aurora: Aurora | null): void {
+    this.#material.uniforms.uAuroraOn.value = aurora ? 1 : 0;
+    if (!aurora) return;
+    const shifted = new Uint8Array(aurora.grid.length);
+    for (let row = 0; row < 181; row += 1) {
+      for (let lon = 0; lon < 360; lon += 1) shifted[row * 360 + ((lon + 180) % 360)] = aurora.grid[row * 360 + lon];
+    }
+    const texture = new DataTexture(shifted, 360, 181, RedFormat, UnsignedByteType);
+    texture.magFilter = LinearFilter;
+    texture.minFilter = LinearFilter;
+    texture.wrapS = RepeatWrapping;
+    texture.unpackAlignment = 1;
+    texture.needsUpdate = true;
+    this.#material.uniforms.uAurora.value.dispose();
+    this.#material.uniforms.uAurora.value = texture;
+  }
+
+  setItems(items: Item[], selected: Item | null): void {
+    this.#placed = items.filter((item) => item.lat !== null && item.lon !== null);
+    this.#selected = selected;
+    this.#draw();
+  }
+
+  /** 点の位置と色。同じ item では計算し直さない。 */
+  #spot(item: Item): Light {
+    let spot = this.#spots.get(item);
+    if (!spot) {
+      spot = {
+        key: this.#key(item), color: item.color, shape: layerInfo(item.layer).shape, shares: item.shares, chosen: false,
+        position: this.#globe.getCoords(item.lat!, item.lon!, this.#altitude(item)),
+        radius: item.altitudeKm === undefined ? 100 * item.radius * Math.PI / 180 : 0.9,
+      };
+      this.#spots.set(item, spot);
+    }
+    return spot;
+  }
+
+  /** 風船の高さを示す、地表からの細い線。同じ item には同じオブジェクトを渡す。渡し直すと、three-globe が作り直すため。 */
+  #string(item: Item): Mark {
+    let string = this.#strings.get(item);
+    if (!string) {
+      string = { lat: item.lat!, lng: item.lon!, color: '#6f9fb2', radius: 0.055, altitude: this.#altitude(item) };
+      this.#strings.set(item, string);
+    }
+    return string;
+  }
+
+  #draw(): void {
+    const chosen = this.#selected && this.#key(this.#selected);
+    this.#lights.set(this.#placed.map((item) => {
+      const spot = this.#spot(item);
+      spot.chosen = spot.key === chosen;
+      return spot;
+    }));
+    const rings: Mark[] = [];
+    for (const item of this.#placed) {
+      if (item.magnitude === undefined || this.#still) continue;
+      const key = this.#key(item);
+      const ring = this.#ringMarks.get(key)
+        ?? { lat: item.lat!, lng: item.lon!, color: item.color, radius: Math.min(2 + Math.max(item.magnitude, 0) * 1.3, 11), altitude: 0 };
+      this.#ringMarks.set(key, ring);
+      rings.push(ring);
+    }
+    this.#globe.pointsData(this.#placed.filter((item) => item.altitudeKm !== undefined).map((item) => this.#string(item))).ringsData(rings);
+    // three-globe は、データから外した輪も描き終わるまで残す。表示しない輪はすぐに隠す。
+    const shown = new Set<unknown>(rings);
+    for (const [key, ring] of this.#ringMarks) if (!shown.has(ring)) this.#ringMarks.delete(key);
+    this.#globe.scene().traverse((object) => {
+      const { __globeObjType: type, __data: mark } = object as typeof object & { __globeObjType?: string; __data?: unknown };
+      if (type === 'ring') object.visible = shown.has(mark);
+    });
+  }
+
+  /** 選んだ風船の軌跡。 */
+  setTrack(items: Item[]): void {
+    this.#globe.pathsData(items.length > 1 ? [items] : []);
+  }
+
+  setAutoRotate(on: boolean): void {
+    cancelAnimationFrame(this.#slow);
+    this.#globe.controls().autoRotateSpeed = SPEED;
+    this.#globe.controls().autoRotate = on;
+  }
+
+  /** ゆっくり回り始め、しだいにいつもの速さにする。 */
+  #startSlowly(delay: number): void {
+    const controls = this.#globe.controls();
+    const start = performance.now() + delay;
+    const step = (): void => {
+      const passed = Math.min(Math.max((performance.now() - start) / 16_000, 0), 1);
+      controls.autoRotateSpeed = SPEED * (0.16 + 0.84 * passed ** 2);
+      if (passed < 1) this.#slow = requestAnimationFrame(step);
+    };
+    step();
+  }
+
+  get prefersStill(): boolean {
+    return this.#still;
+  }
+
+  goTokyo(): void {
+    this.#globe.pointOfView(TOKYO, this.#still ? 0 : 900);
+  }
+
+  /** 幅 width の中に地球全体を収める。 */
+  goWhole(width: number, first = false): void {
+    const { lat, lng } = this.#globe.pointOfView();
+    this.#globe.pointOfView({ lat, lng, altitude: this.#wholeAltitude(width) }, this.#still || first ? 0 : 900);
+  }
+
+  /**
+   * 太陽が地球の左の縁から出た直後の場所へ動く。自動回転では左から昼の地域が広がる。
+   * open は、左右の欄などに隠れない範囲の大きさ。太陽と昼の縁が隠れないように、地球をこの範囲に収め、
+   * 縦長のときは太陽を上寄りにする。
+   */
+  goSunrise(at: number, open: { width: number; height: number }): void {
+    const sun = subsolarPoint(at);
+    const altitude = this.#wholeAltitude(open.width);
+    const tall = open.height > open.width;
+    const apart = Math.asin(1 / (1 + altitude)) * 180 / Math.PI + 0.7;
+    const up = apart * (tall ? 0.8 : 0.4);
+    const side = apart * (tall ? 0.6 : 0.917);
+    const lat = -sun.lat + up;
+    this.#globe.pointOfView({ lat, lng: sun.lon + 180 - side / Math.cos(lat * Math.PI / 180), altitude }, this.#still ? 0 : 1500);
+    if (!this.#still) this.#startSlowly(1500);
+  }
+
+  focus(item: Item): void {
+    if (item.lat === null || item.lon === null) return;
+    const altitude = Math.min(this.#globe.pointOfView().altitude, 1.6);
+    this.#globe.pointOfView({ lat: item.lat, lng: item.lon, altitude }, this.#still ? 0 : 900);
+  }
+}
