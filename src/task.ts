@@ -10,6 +10,15 @@ export class HttpError extends Error {
   }
 }
 
+/** until（ミリ秒）まで取得してはいけない。自動では再試行しない。 */
+export class Held extends Error {
+  readonly until: number;
+  constructor(until: number) {
+    super('提供元の規約により、取得を止めています');
+    this.until = until;
+  }
+}
+
 /** Retry-After の値（秒数、または日時）をミリ秒にする。読めないときは null。 */
 export function parseRetryAfter(value: string | null, now: number): number | null {
   if (value === null || value.trim() === '') return null;
@@ -63,6 +72,8 @@ export class Task {
   get failures(): number { return this.#failures; }
   get error(): unknown { return this.#error; }
   get running(): boolean { return this.#controller !== null; }
+  /** 取得してはいけない時間の終わり（ミリ秒） */
+  get blockedUntil(): number { return this.#blockedUntil; }
   /** 実行中か、提供元が指定した時間を待っている。手動の再試行を受け付けない。 */
   get waiting(): boolean { return this.running || Date.now() < this.#blockedUntil; }
 
@@ -105,8 +116,8 @@ export class Task {
       if (controller.signal.aborted) return;
       this.#failures += 1;
       this.#error = error;
-      this.#due = Date.now() + backoff(this.#failures, error);
-      this.#blockedUntil = busy(error) ? this.#due : 0;
+      this.#due = error instanceof Held ? Infinity : Date.now() + backoff(this.#failures, error);
+      this.#blockedUntil = error instanceof Held ? error.until : busy(error) ? this.#due : 0;
     }
     this.#controller = null;
     this.#onChange();

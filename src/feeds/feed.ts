@@ -2,7 +2,7 @@ import type { LayerState, Phase } from '../model.ts';
 import type { Task } from '../task.ts';
 
 /** 状態の表示だけに使う部分。受信のたびに調べるので、軽い処理だけで作る。 */
-export type Status = Pick<LayerState, 'phase' | 'receivedAt' | 'since' | 'live' | 'waiting'>;
+export type Status = Pick<LayerState, 'phase' | 'receivedAt' | 'since' | 'live' | 'waiting' | 'retryAt'>;
 
 /** 1つのレイヤーのデータの取得。使うときだけ start し、使わないときは stop する。 */
 export interface Feed {

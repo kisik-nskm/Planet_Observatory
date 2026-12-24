@@ -3,9 +3,13 @@ import world from 'world-atlas/countries-50m.json';
 import { App } from './app.ts';
 import { AuroraFeed } from './feeds/aurora.ts';
 import { NewsFeed } from './feeds/news.ts';
+import { OrcaFeed } from './feeds/orca.ts';
 import { OsmFeed } from './feeds/osm.ts';
 import { QuakeFeed } from './feeds/quake.ts';
+import { RadioFeed } from './feeds/radio.ts';
+import { SatelliteFeed } from './feeds/satellite.ts';
 import { SondeFeed } from './feeds/sonde.ts';
+import { SpaceFeed } from './feeds/space.ts';
 import { WikiFeed } from './feeds/wiki.ts';
 import { Hub } from './hub.ts';
 import type { LayerId } from './model.ts';
@@ -16,6 +20,8 @@ const topology = world as unknown as Topology;
 /** Wikipedia は通信量が多いため、スマートフォンの幅で開いたときは OFF から始める。幅は styles.css の区切りと同じ。 */
 const off: LayerId[] = matchMedia('(max-width: 959px)').matches ? ['wiki'] : [];
 let sonde!: SondeFeed;
+let satellite!: SatelliteFeed;
+const country = countryFinder(topology);
 let wiki!: WikiFeed;
 
 const app = new App(document.querySelector<HTMLElement>('#app')!, topology, Date.now, {
@@ -23,6 +29,7 @@ const app = new App(document.querySelector<HTMLElement>('#app')!, topology, Date
   toggle: (id, on) => hub.setOn(id, on),
   mode: (mode) => hub.setMode(mode),
   select: (item) => sonde.select(item?.layer === 'sonde' ? item.id : null),
+  showKind: (kind, on) => satellite.show(kind, on),
   showBots: (on) => wiki.showBots(on),
 }, off);
 
@@ -30,10 +37,14 @@ const hub = new Hub((changed) => ({
   sonde: sonde = new SondeFeed(changed('sonde')),
   quake: new QuakeFeed(changed('quake')),
   aurora: new AuroraFeed(changed('aurora')),
+  space: new SpaceFeed(changed('space')),
+  satellite: satellite = new SatelliteFeed(changed('satellite'), country),
+  radio: new RadioFeed(changed('radio'), country),
+  orca: new OrcaFeed(changed('orca')),
   news: new NewsFeed(changed('news')),
   wiki: wiki = new WikiFeed(changed('wiki')),
-  osm: new OsmFeed(changed('osm'), countryFinder(topology)),
-}), (id, state) => app.setLayer(id, state));
+  osm: new OsmFeed(changed('osm'), country),
+}), (id, state) => app.setLayer(id, state), () => app.quiet());
 
 for (const id of off) hub.setOn(id, false);
 hub.run();
