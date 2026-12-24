@@ -26,7 +26,7 @@
 | `src/orbits.ts`、`src/orbit.ts` | CelesTrak の規約に合わせた取得と保存、軌道の計算 |
 | `src/sound.ts` | 水中マイクの音の再生 |
 | `src/app.ts`、`src/comments.ts`、`src/hint.ts`、`src/chart.ts` | 画面の部品、吹き出し、説明のバルーン、グラフ |
-| `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/flow.ts`、`src/pulse.ts` | 地球儀、点、太陽と星、電波の弧、太陽風の流れ、オーロラの明るさの変化 |
+| `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts` | 地球儀、点、太陽と星、電波の弧、太陽風の流れ、オーロラの明るさの変化、拡大縮小 |
 | `public/_headers` | 接続できる提供元の一覧（Content-Security-Policy） |
 
 ## データの出典

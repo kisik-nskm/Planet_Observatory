@@ -16,6 +16,7 @@ import {
   type Aurora, type Item, type LayerId, type LayerInfo, type LayerState, type Mode, type Shape,
 } from './model.ts';
 import { clock, elapsed, fullClock, stamp } from './time.ts';
+import { zoomOfKey, type Zoom } from './zoom.ts';
 
 type Child = Node | string | null | false;
 type Props = Record<string, unknown>;
@@ -80,6 +81,8 @@ function patch(parent: Element, fresh: Element[]): void {
   });
 }
 const LIST_LIMIT = 50;
+/** 押し続けたときに、続けて変え始めるまでの時間と、1段階ごとの間隔（ミリ秒） */
+const [HOLD, REPEAT] = [400, 200];
 
 export interface Handlers {
   retry: (layer: LayerId) => void;
@@ -108,6 +111,8 @@ export class App {
   readonly #toNow = h('button', { type: 'button', class: 'quiet', onclick: () => this.#moveTime(0) }, '現在に戻る');
   readonly #rotate = h('button', { type: 'button', onclick: () => this.#setRotate(!this.#rotating) }, '自動回転');
   readonly #speak = h('button', { type: 'button', onclick: () => this.#setComments(!this.#speaking) }, 'コメント');
+  readonly #zoomOut = this.#zoomButton(-1, '−', '縮小', '-', '-');
+  readonly #zoomIn = this.#zoomButton(1, '＋', '拡大', '+', 'Plus');
   readonly #comments: Comments;
   readonly #about: HTMLDialogElement;
   readonly #states = new Map<LayerId, LayerState>();
@@ -149,6 +154,7 @@ export class App {
         this.#rotate,
         h('button', { type: 'button', onclick: () => { this.#setRotate(false); this.#globe.goTokyo(); } }, '東京付近へ'),
         h('button', { type: 'button', onclick: () => this.#goWhole() }, '地球全体'),
+        h('span', { class: 'zoom' }, this.#zoomOut, this.#zoomIn),
         h('button', { type: 'button', onclick: () => this.#goSunrise() }, '日の出を見る'),
         this.#speak),
       h('section', { class: 'panel detail', id: 'detail', 'aria-label': '一覧と詳細' },
@@ -172,6 +178,11 @@ export class App {
     watchHints(root);
     this.#globe = new GlobeView(stage, world, (item) => this.select(item, false));
     this.#stage = stage;
+    this.#globe.onLimit = (limit) => {
+      this.#zoomIn.setAttribute('aria-disabled', String(limit === 1));
+      this.#zoomOut.setAttribute('aria-disabled', String(limit === -1));
+    };
+    this.#listenZoomKeys();
     this.#comments = new Comments(stage, this.#globe, () => this.#open(), (item) => this.select(item, false));
     this.#setComments(!this.#globe.prefersStill);
     // 地球を出せる幅が無いまま位置を決めると、カメラの位置が数値でなくなり、後で広げても戻らない。
@@ -424,6 +435,44 @@ export class App {
     const sheet = this.#root.dataset.sheet;
     const below = this.#root.querySelector(sheet ? `#${sheet}` : '.controls')!.getBoundingClientRect().top;
     this.#globe.offset(0, (top + below) / 2 - (stage.top + stage.bottom) / 2);
+  }
+
+  /** 拡大か縮小のボタン。端まで来ても選択位置が外れないように、disabled ではなく aria-disabled にする。 */
+  #zoomButton(zoom: Zoom, sign: string, name: string, key: string, shortcut: string): HTMLButtonElement {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let held = false;
+    const stop = (): void => clearTimeout(timer);
+    const step = (): void => {
+      held = true;
+      this.#globe.zoom(zoom);
+      timer = setTimeout(step, REPEAT);
+    };
+    addEventListener('blur', stop);
+    return h('button', {
+      type: 'button', 'aria-label': name, 'aria-keyshortcuts': shortcut, 'aria-disabled': 'false', 'data-hint': `${name}（${key} キー）`,
+      onpointerdown: (event: PointerEvent) => {
+        stop();
+        held = false;
+        if (event.button === 0) timer = setTimeout(step, HOLD);
+      },
+      onpointerup: stop,
+      onpointerleave: stop,
+      onpointercancel: stop,
+      oncontextmenu: (event: Event) => event.preventDefault(),
+      // 押し続けて変えた後に指を離したときの click では、変えない。キーボードで押したときは detail が 0 になる。
+      onclick: (event: MouseEvent) => { if (event.detail === 0 || !held) this.#globe.zoom(zoom); },
+    }, sign);
+  }
+
+  #listenZoomKeys(): void {
+    let last = -Infinity;
+    document.addEventListener('keydown', (event) => {
+      const zoom = zoomOfKey(event);
+      const typing = event.target instanceof Element && event.target.closest('textarea, select, [contenteditable], input:not([type=range], [type=radio], [type=checkbox])');
+      if (zoom === null || typing || this.#about.open || (event.repeat && event.timeStamp - last < REPEAT)) return;
+      last = event.timeStamp;
+      this.#globe.zoom(zoom);
+    });
   }
 
   #goWhole(first = false): void {

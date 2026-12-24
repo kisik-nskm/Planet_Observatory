@@ -16,6 +16,7 @@ import { locate, shown, squash } from './orbit.ts';
 import { Lights, type Light } from './points.ts';
 import { Sky } from './sky.ts';
 import { subsolarPoint } from './time.ts';
+import { FAR, NEAR, approach, limitOf, zoomed, type Zoom } from './zoom.ts';
 
 const EARTH_RADIUS_KM = 6371;
 /** 人工衛星の位置を計算し直す間隔（ミリ秒） */
@@ -155,6 +156,14 @@ export class GlobeView {
   readonly #after = new WeakMap<Item, Vector3 | null>();
   #orbitOf = '';
   #slow = 0;
+  /** 「東京付近へ」などで動いている間の、動き終わる時刻と、地表までの距離。 */
+  #trip = { until: 0, altitude: 0 };
+  /** 拡大縮小で目指している、地表までの距離。 */
+  #goal: number | null = null;
+  #zoomAt = 0;
+  #limit: Zoom | null = null;
+  /** それ以上拡大か縮小ができない向きが変わったとき。 */
+  onLimit: (limit: Zoom | null) => void = () => {};
   #placed: Item[] = [];
   #selected: Item | null = null;
 
@@ -202,8 +211,10 @@ export class GlobeView {
     this.#listen(onPick);
     const controls = this.#globe.controls();
     controls.autoRotateSpeed = SPEED;
-    controls.minDistance = 118;
-    controls.maxDistance = 800;
+    controls.minDistance = NEAR;
+    controls.maxDistance = FAR;
+    // ホイール、2本指、ドラッグの操作を始めたら、ボタンとキーによる拡大縮小の残りの動きはやめる。
+    controls.addEventListener('start', () => { this.#goal = null; });
     this.#globe.pointOfView(HOME, 0);
     new ResizeObserver(() => {
       this.#globe.width(element.clientWidth).height(element.clientHeight);
@@ -216,6 +227,7 @@ export class GlobeView {
     this.#material.uniforms.uAuroraPulse.value = this.#still ? 1 : auroraPulse(tick);
     this.#wind.step(tick);
     this.#arcs.step(tick);
+    this.#stepZoom(tick);
     if (this.#flying.length === 0) return;
     const now = Date.now() + shown.shift;
     if (now < this.#flight.from || now >= this.#flight.to + STEP) this.#fly(now);
@@ -535,14 +547,44 @@ export class GlobeView {
     return this.#still;
   }
 
+  #go(view: { lat: number; lng: number; altitude: number }, duration: number): void {
+    this.#goal = null;
+    this.#trip = { until: performance.now() + duration, altitude: view.altitude };
+    this.#globe.pointOfView(view, duration);
+  }
+
+  /** 画面の中心の場所を変えずに、1段階だけ拡大か縮小をする。 */
+  zoom(zoom: Zoom): void {
+    const tick = performance.now();
+    const from = this.#goal ?? (tick < this.#trip.until ? this.#trip.altitude : this.#globe.pointOfView().altitude);
+    this.#goal = zoomed(from, zoom);
+    this.#zoomAt = tick;
+  }
+
+  /** カメラと地球の中心の距離だけを変える。向きは変えないので、自動回転と一緒に動く。 */
+  #stepZoom(tick: number): void {
+    const { position } = this.#globe.camera();
+    if (this.#goal !== null && tick >= this.#trip.until) {
+      const passed = this.#still ? Infinity : Math.max(tick - Math.max(this.#zoomAt, this.#trip.until), 0);
+      const altitude = approach(position.length() / 100 - 1, this.#goal, passed);
+      position.setLength(100 * (1 + altitude));
+      if (altitude === this.#goal) this.#goal = null;
+      this.#zoomAt = tick;
+    }
+    const limit = limitOf(position.length() / 100 - 1);
+    if (limit === this.#limit) return;
+    this.#limit = limit;
+    this.onLimit(limit);
+  }
+
   goTokyo(): void {
-    this.#globe.pointOfView(TOKYO, this.#still ? 0 : 900);
+    this.#go(TOKYO, this.#still ? 0 : 900);
   }
 
   /** 幅 width の中に地球全体を収める。 */
   goWhole(width: number, first = false): void {
     const { lat, lng } = this.#globe.pointOfView();
-    this.#globe.pointOfView({ lat, lng, altitude: this.#wholeAltitude(width) }, this.#still || first ? 0 : 900);
+    this.#go({ lat, lng, altitude: this.#wholeAltitude(width) }, this.#still || first ? 0 : 900);
   }
 
   /**
@@ -558,7 +600,7 @@ export class GlobeView {
     const up = apart * (tall ? 0.8 : 0.4);
     const side = apart * (tall ? 0.6 : 0.917);
     const lat = -sun.lat + up;
-    this.#globe.pointOfView({ lat, lng: sun.lon + 180 - side / Math.cos(lat * Math.PI / 180), altitude }, this.#still ? 0 : 1500);
+    this.#go({ lat, lng: sun.lon + 180 - side / Math.cos(lat * Math.PI / 180), altitude }, this.#still ? 0 : 1500);
     if (!this.#still) this.#startSlowly(1500);
   }
 
@@ -566,6 +608,6 @@ export class GlobeView {
     if (item.lat === null || item.lon === null) return;
     const altitude = item.mic ? 0.32 : item.orbit || item.path ? Math.max(Math.min(this.#globe.pointOfView().altitude, 2.4), 1.6) : Math.min(this.#globe.pointOfView().altitude, 1.6);
     const fix = item.orbit && locate(item.orbit.rec, Date.now() + shown.shift);
-    this.#globe.pointOfView({ lat: fix ? fix.lat : item.lat, lng: fix ? fix.lon : item.lon, altitude }, this.#still ? 0 : 900);
+    this.#go({ lat: fix ? fix.lat : item.lat, lng: fix ? fix.lon : item.lon, altitude }, this.#still ? 0 : 900);
   }
 }
