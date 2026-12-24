@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry, Color, CustomBlending, OneFactor, OneM
 import type { Shape } from './model.ts';
 
 const GLOBE = 100;
-const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3 };
+const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0 };
 
 /** 色の文字列から赤・緑・青の値を求める。同じ色は計算し直さない。 */
 const known = new Map<string, [number, number, number]>();
@@ -18,6 +18,8 @@ function channels(color: string): [number, number, number] {
 export interface Light {
   key: string;
   position: { x: number; y: number; z: number };
+  /** 動く点の、次の位置。mix で position との間を動かす。 */
+  next?: { x: number; y: number; z: number };
   color: string;
   shape: Shape;
   /** 円の中の色の割合。shape が ring のときに使う。 */
@@ -33,6 +35,8 @@ const vertexShader = /* glsl */ `
   attribute vec3 aThird;
   attribute vec2 aSplit;
   attribute vec4 aLook;
+  attribute vec3 aNext;
+  uniform float uMix;
   uniform float uPixel;
   uniform float uRatio;
   uniform float uTime;
@@ -57,13 +61,14 @@ const vertexShader = /* glsl */ `
     vBreath = 0.5 + 0.5 * sin(uTime * 1.3 + position.x * 1.7 + position.y * 2.3);
 
     // カメラから点までの線が地球を通るときは、裏側なので描かない。
-    vec3 ray = position - cameraPosition;
+    vec3 place = mix(position, aNext, uMix);
+    vec3 ray = place - cameraPosition;
     float nearest = clamp(-dot(cameraPosition, ray) / dot(ray, ray), 0.0, 1.0);
     float gap = length(cameraPosition + ray * nearest) - ${GLOBE.toFixed(1)};
     vShow = smoothstep(-0.5, 0.35, gap);
 
-    gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
-    float least = vShape > 0.5 && vShape < 1.5 ? 4.4 : 2.7;
+    gl_Position = projectionMatrix * viewMatrix * vec4(place, 1.0);
+    float least = vShape > 0.5 && vShape < 1.5 ? 4.4 : vShape > 4.5 ? 1.0 : vShape > 3.5 ? 1.5 : 2.7;
     float size = clamp(aLook.w * uPixel / length(ray), least, 12.0) * (1.0 + vGlow * 1.15) * (1.0 + vChosen * 0.35);
     gl_PointSize = 2.0 * size * REACH * uRatio;
     if (vShow < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -88,9 +93,11 @@ const fragmentShader = /* glsl */ `
     float soft = max(fwidth(at.x), 0.02) * 1.2;
     bool ring = vShape > 0.5 && vShape < 1.5;
     bool diamond = vShape > 1.5 && vShape < 2.5;
-    bool target = vShape > 2.5;
+    bool target = vShape > 2.5 && vShape < 3.5;
+    bool square = vShape > 3.5 && vShape < 4.5;
+    bool speck = vShape > 4.5;
 
-    float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : r;
+    float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : square ? max(abs(at.x), abs(at.y)) * 1.12 : r;
     float body = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, edge);
     vec3 color = vColor;
     if (ring) {
@@ -102,7 +109,7 @@ const fragmentShader = /* glsl */ `
     float bulge = sqrt(max(1.0 - edge * edge, 0.0));
     float light = 0.70 + 0.30 * dot(vec3(at, bulge), normalize(vec3(-0.5, 0.6, 0.62)));
     float shine = exp(-dot(at - vec2(-0.30, 0.34), at - vec2(-0.30, 0.34)) * 9.0);
-    vec3 face = mix(color * light, vec3(1.0), ring ? 0.0 : 0.42 * exp(-r * r * 2.0) + 0.55 * shine);
+    vec3 face = mix(color * light, vec3(1.0), ring ? 0.0 : square || speck ? 0.0 : 0.42 * exp(-r * r * 2.0) + 0.55 * shine);
     if (ring) {
       float hole = 1.0 - smoothstep(0.50 - soft, 0.50 + soft, r);
       float ridge = exp(-pow((r - 0.76) * 5.0, 2.0));
@@ -115,11 +122,13 @@ const fragmentShader = /* glsl */ `
     // 明るい地面の上でも見えるように、点のすぐ外側を暗くしてから光を重ねる。
     float shade = (1.0 - body) * exp(-max(edge - 1.0, 0.0) * 3.2) * 0.42;
     float fall = pow(max(1.0 - r / REACH, 0.0), 2.0);
-    float halo = (1.0 - body) * fall * exp(-max(r - 1.0, 0.0) * mix(1.25, 0.55, vGlow)) * mix(0.34 + 0.16 * vBreath, 1.25, vGlow);
+    float halo = (1.0 - body) * fall * exp(-max(r - 1.0, 0.0) * mix(1.25, 0.55, vGlow)) * mix(speck ? 0.06 : square ? 0.12 : 0.34 + 0.16 * vBreath, 1.25, vGlow);
     vec3 glow = mix(color, vec3(1.0), 0.18 * vGlow);
     vec3 lit = face * body + glow * (halo + line) + vec3(mark);
     float alpha = clamp(body + shade + halo * 0.45 + line + mark, 0.0, 1.0);
-    gl_FragColor = vec4(lit, alpha) * vShow;
+    // 人工衛星は数が多いので、ほかのレイヤーの点より暗くする。選んだ点と、吹き出しを出した点は元の明るさにする。
+    float calm = square || speck ? mix(0.58, 1.0, max(vGlow, vChosen)) : 1.0;
+    gl_FragColor = vec4(lit, alpha) * vShow * calm;
   }
 `;
 
@@ -131,7 +140,7 @@ export class Lights {
 
   constructor(still: boolean) {
     const material = new ShaderMaterial({
-      vertexShader, fragmentShader, uniforms: { uPixel: { value: 1 }, uRatio: { value: 1 }, uTime: { value: 0 } },
+      vertexShader, fragmentShader, uniforms: { uPixel: { value: 1 }, uRatio: { value: 1 }, uTime: { value: 0 }, uMix: { value: 0 } },
       transparent: true, depthTest: false, depthWrite: false,
       blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
     });
@@ -151,7 +160,7 @@ export class Lights {
   set(lights: Light[]): void {
     const sorted = [...lights].sort((a, b) => Number(a.chosen) - Number(b.chosen) || b.radius - a.radius);
     const count = sorted.length;
-    const data = { position: new Float32Array(count * 3), aColor: new Float32Array(count * 3), aSecond: new Float32Array(count * 3), aThird: new Float32Array(count * 3), aSplit: new Float32Array(count * 2), aLook: new Float32Array(count * 4) };
+    const data = { position: new Float32Array(count * 3), aNext: new Float32Array(count * 3), aColor: new Float32Array(count * 3), aSecond: new Float32Array(count * 3), aThird: new Float32Array(count * 3), aSplit: new Float32Array(count * 2), aLook: new Float32Array(count * 4) };
     this.#index.clear();
     sorted.forEach((light, at) => {
       this.#index.set(light.key, at);
@@ -159,6 +168,8 @@ export class Lights {
       const total = shares.reduce((sum, share) => sum + share.count, 0);
       const colors = [0, 1, 2].map((index) => shares[index]?.color ?? light.color);
       data.position.set([light.position.x, light.position.y, light.position.z], at * 3);
+      const next = light.next ?? light.position;
+      data.aNext.set([next.x, next.y, next.z], at * 3);
       [data.aColor, data.aSecond, data.aThird].forEach((array, index) => array.set(channels(colors[index]), at * 3));
       const first = total > 0 ? shares[0].count / total : 1;
       data.aSplit.set([first, total > 0 ? first + (shares[1]?.count ?? 0) / total : 1], at * 2);
@@ -169,6 +180,8 @@ export class Lights {
     this.object.geometry.dispose();
     this.object.geometry = geometry;
   }
+
+  mix(value: number): void { this.object.material.uniforms.uMix.value = value; }
 
   /** 吹き出しが出ている点を光らせる。value は0から1。 */
   glow(key: string, value: number): void {

@@ -1,7 +1,7 @@
 import Globe, { type GlobeInstance } from 'globe.gl';
 import { geoEquirectangular, geoGraticule10, geoPath } from 'd3-geo';
 import {
-  CanvasTexture, DataTexture, LinearFilter, RedFormat, RepeatWrapping,
+  BufferGeometry, CanvasTexture, DataTexture, Line, LineBasicMaterial, LinearFilter, RedFormat, RepeatWrapping,
   SRGBColorSpace, ShaderMaterial, TextureLoader, UnsignedByteType, Vector3, type Camera, type PerspectiveCamera,
 } from 'three';
 import { feature, mesh } from 'topojson-client';
@@ -9,11 +9,17 @@ import type { GeometryCollection, Topology } from 'topojson-specification';
 import dayUrl from './assets/earth-day.jpg';
 import nightUrl from './assets/earth-night.jpg';
 import { SONDE_EXAGGERATION, layerInfo, type Aurora, type Item } from './model.ts';
+import { Arcs } from './arcs.ts';
+import { auroraPulse } from './pulse.ts';
+import { Wind } from './flow.ts';
+import { locate, shown, squash } from './orbit.ts';
 import { Lights, type Light } from './points.ts';
 import { Sky } from './sky.ts';
 import { subsolarPoint } from './time.ts';
 
 const EARTH_RADIUS_KM = 6371;
+/** 人工衛星の位置を計算し直す間隔（ミリ秒） */
+const STEP = 5000;
 const HOME = { lat: 24, lng: 138, altitude: 2.4 };
 /** 自動回転の速さ。1周は約2分50秒。 */
 const SPEED = 0.35;
@@ -40,6 +46,7 @@ const fragmentShader = /* glsl */ `
   uniform float uPhoto;
   uniform sampler2D uAurora;
   uniform float uAuroraOn;
+  uniform float uAuroraPulse;
   uniform vec3 uSunDirection;
   varying vec2 vUv;
   varying vec3 vNormalWorld;
@@ -83,7 +90,8 @@ const fragmentShader = /* glsl */ `
 
     float aurora = texture2D(uAurora, vUv).r * 255.0 / 100.0 * uAuroraOn;
     float glow = smoothstep(0.02, 0.45, aurora);
-    color = mix(color, mix(vec3(0.10, 0.62, 0.42), vec3(0.78, 1.0, 0.62), glow), min(glow * 1.5, 0.85));
+    color = mix(color, mix(vec3(0.10, 0.62, 0.42), vec3(0.78, 1.0, 0.62), glow), min(glow * 1.5, 0.85) * min(uAuroraPulse, 1.0));
+    color += mix(vec3(0.05, 0.55, 0.32), vec3(0.45, 0.8, 0.4), glow) * glow * max(uAuroraPulse - 1.0, 0.0);
     gl_FragColor = vec4(color, 1.0);
     #include <colorspace_fragment>
   }
@@ -138,6 +146,14 @@ export class GlobeView {
   readonly #strings = new WeakMap<Item, Mark>();
   readonly #sky = new Sky();
   readonly #lights = new Lights(this.#still);
+  readonly #sats = new Lights(true);
+  readonly #arcs = new Arcs(this.#still);
+  readonly #wind = new Wind(this.#sky.direction, this.#still);
+  readonly #orbit = new Line(new BufferGeometry(), new LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55 }));
+  #flying: Item[] = [];
+  #flight = { from: 0, to: 0, ready: 0 };
+  readonly #after = new WeakMap<Item, Vector3 | null>();
+  #orbitOf = '';
   #slow = 0;
   #placed: Item[] = [];
   #selected: Item | null = null;
@@ -153,6 +169,7 @@ export class GlobeView {
         uMap: { value: drawMap(world) },
         uAurora: { value: empty },
         uAuroraOn: { value: 0 },
+        uAuroraPulse: { value: 1 },
         uDay: { value: empty },
         uNight: { value: empty },
         uPhoto: { value: 0 },
@@ -179,7 +196,9 @@ export class GlobeView {
         return (t: number) => `rgba(${rgb},${(Math.max(1 - t, 0) * 0.9).toFixed(2)})`;
       });
 
-    this.#globe.scene().add(this.#sky.group, this.#lights.object);
+    this.#orbit.visible = false;
+    this.#globe.scene().add(this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#sats.object, this.#lights.object);
+    this.#animate();
     this.#listen(onPick);
     const controls = this.#globe.controls();
     controls.autoRotateSpeed = SPEED;
@@ -190,6 +209,80 @@ export class GlobeView {
       this.#globe.width(element.clientWidth).height(element.clientHeight);
     }).observe(element);
   }
+
+  readonly #animate = (): void => {
+    requestAnimationFrame(this.#animate);
+    const tick = performance.now();
+    this.#material.uniforms.uAuroraPulse.value = this.#still ? 1 : auroraPulse(tick);
+    this.#wind.step(tick);
+    this.#arcs.step(tick);
+    if (this.#flying.length === 0) return;
+    const now = Date.now() + shown.shift;
+    if (now < this.#flight.from || now >= this.#flight.to + STEP) this.#fly(now);
+    else if (now >= this.#flight.to) this.#advance();
+    this.#prepare(Math.ceil(this.#flying.length / 120));
+    this.#sats.mix((now - this.#flight.from) / STEP);
+  };
+
+  /** 人工衛星の、いまと STEP 後の位置を計算する。間は直線で動かす。 */
+  #fly(now: number): void {
+    this.#flight = { from: now, to: now + STEP, ready: 0 };
+    for (const item of this.#flying) {
+      const spot = this.#spot(item);
+      const [here, next] = [this.#locate(item, now), this.#locate(item, now + STEP)];
+      spot.radius = here && next ? item.radius : 0;
+      if (here && next) Object.assign(spot, { position: here, next });
+    }
+    this.#showFlight();
+  }
+
+  /** 次の区間の終わりの位置を、フレームごとに少しずつ計算しておく。まとめて計算すると、画面が一瞬止まるため。 */
+  #prepare(count: number): void {
+    const until = Math.min(this.#flight.ready + count, this.#flying.length);
+    for (; this.#flight.ready < until; this.#flight.ready += 1) {
+      const item = this.#flying[this.#flight.ready];
+      this.#after.set(item, this.#locate(item, this.#flight.to + STEP));
+    }
+  }
+
+  #advance(): void {
+    this.#prepare(Infinity);
+    this.#flight = { from: this.#flight.to, to: this.#flight.to + STEP, ready: 0 };
+    for (const item of this.#flying) {
+      const spot = this.#spot(item);
+      const after = this.#after.get(item);
+      if (after && spot.next) Object.assign(spot, { position: spot.next, next: after });
+      else spot.radius = 0;
+    }
+    this.#showFlight();
+  }
+
+  #showFlight(): void {
+    this.#sats.set(this.#flying.map((item) => this.#spot(item)).filter(({ radius }) => radius > 0));
+    this.#sats.mix(0);
+  }
+
+  #locate(item: Item, at: number): Vector3 | null {
+    const fix = locate(item.orbit!.rec, at);
+    return fix && new Vector3(fix.x, fix.y, fix.z).multiplyScalar(100 * (1 + squash(fix.km)));
+  }
+
+  /** 選んだ衛星が、これから1周の間に通る場所。 */
+  #drawOrbit(): void {
+    const chosen = this.#selected?.orbit ? this.#selected : null;
+    const key = chosen ? `${chosen.id}:${Math.floor((Date.now() + shown.shift) / 60_000)}` : '';
+    if (key === this.#orbitOf) return;
+    this.#orbitOf = key;
+    this.#orbit.visible = chosen !== null;
+    if (!chosen) return;
+    const now = Date.now() + shown.shift;
+    const points = Array.from({ length: 241 }, (_, step) => locate(chosen.orbit!.rec, now + step / 240 * chosen.orbit!.minutes * 60_000)).filter((fix) => fix !== null)
+      .map(({ x, y, z, km }) => new Vector3(x, y, z).multiplyScalar(100 * (1 + squash(km))));
+    this.#orbit.geometry.dispose();
+    this.#orbit.geometry = new BufferGeometry().setFromPoints(points);
+  }
+
+  setWind(wind: { speed: number; density: number } | null): void { this.#wind.set(wind); }
 
   #key(item: Item): string {
     return `${item.layer}:${item.id}`;
@@ -229,6 +322,14 @@ export class GlobeView {
     let best: Item | null = null;
     let closest = reach;
     for (const item of this.#placed) {
+      if (item.path) {
+        for (const point of this.#arcs.points(item).filter((_, at) => at % 4 === 0)) {
+          const seen = this.#see(point, camera, width, height);
+          const distance = seen ? Math.hypot(seen.x - (clientX - left), seen.y - (clientY - top)) + 3 : Infinity;
+          if (distance <= closest) [best, closest] = [item, distance];
+        }
+        continue;
+      }
       const point = this.#project(item, camera, width, height);
       const distance = point ? Math.hypot(point.x - (clientX - left), point.y - (clientY - top)) : Infinity;
       if (distance <= closest) [best, closest] = [item, distance];
@@ -254,6 +355,7 @@ export class GlobeView {
   setSun(at: number): void {
     const { lat, lon } = subsolarPoint(at);
     this.#sky.setDirection(this.#globe.getCoords(lat, lon, 0));
+    shown.shift = at - Date.now();
   }
 
   /** 昼と夜の画像がそろってから切り替える。読み込めないときは、陸と海の色だけで描き続ける。 */
@@ -294,6 +396,14 @@ export class GlobeView {
   }
 
   #project(item: Item, camera: Camera, width: number, height: number): { x: number; y: number } | null {
+    if (item.path) return this.#see(this.#arcs.points(item)[24], camera, width, height);
+    if (item.orbit) {
+      const { position, next, radius } = this.#spot(item);
+      if (radius === 0) return null;
+      const point = this.#point.copy(position as Vector3);
+      if (next) point.lerp(next as Vector3, Math.min(Math.max((Date.now() + shown.shift - this.#flight.from) / STEP, 0), 1));
+      return this.#see(point, camera, width, height);
+    }
     const point = this.#point.copy(this.#spot(item).position as Vector3);
     const distance = camera.position.length();
     if (point.dot(camera.position) / (point.length() * distance) < 100 / distance + 0.1) return null;
@@ -301,9 +411,18 @@ export class GlobeView {
     return { x: (point.x + 1) / 2 * width, y: (1 - point.y) / 2 * height };
   }
 
+  /** 地球から離れた点が画面のどこにあるか。地球の陰と、カメラの後ろは null。 */
+  #see(place: Vector3, camera: Camera, width: number, height: number): { x: number; y: number } | null {
+    const ray = place.clone().sub(camera.position);
+    const nearest = Math.min(Math.max(-camera.position.dot(ray) / ray.lengthSq(), 0), 1);
+    if (camera.position.clone().addScaledVector(ray, nearest).length() < 99.9) return null;
+    const point = place.clone().project(camera);
+    return point.z > 1 ? null : { x: (point.x + 1) / 2 * width, y: (1 - point.y) / 2 * height };
+  }
+
   /** 吹き出しが出ている点を光らせる。value は0から1。 */
   glow(item: Item, value: number): void {
-    this.#lights.glow(this.#key(item), value);
+    (item.orbit ? this.#sats : this.#lights).glow(this.#key(item), value);
   }
 
   setAurora(aurora: Aurora | null): void {
@@ -326,6 +445,16 @@ export class GlobeView {
   setItems(items: Item[], selected: Item | null): void {
     this.#placed = items.filter((item) => item.lat !== null && item.lon !== null);
     this.#selected = selected;
+    const chosenSat = selected?.layer === 'satellite' ? selected.id : null;
+    const flying = this.#placed.filter((item) => item.orbit);
+    const changed = flying.length !== this.#flying.length || flying.some((item, at) => item !== this.#flying[at]);
+    this.#flying = flying;
+    for (const item of flying) this.#spot(item).chosen = item.id === chosenSat;
+    if (changed) this.#fly(Date.now() + shown.shift);
+    if (flying.length === 0) this.#sats.set([]);
+    else if (!changed) this.#sats.set(flying.map((item) => this.#spot(item)).filter(({ radius }) => radius > 0));
+    this.#arcs.set(this.#placed.filter((item) => item.path), selected?.layer === 'radio' ? selected.id : null);
+    this.#drawOrbit();
     this.#draw();
   }
 
@@ -334,7 +463,7 @@ export class GlobeView {
     let spot = this.#spots.get(item);
     if (!spot) {
       spot = {
-        key: this.#key(item), color: item.color, shape: layerInfo(item.layer).shape, shares: item.shares, chosen: false,
+        key: this.#key(item), color: item.color, shape: item.orbit?.kind === 'debris' ? 'speck' : layerInfo(item.layer).shape, shares: item.shares, chosen: false,
         position: this.#globe.getCoords(item.lat!, item.lon!, this.#altitude(item)),
         radius: item.altitudeKm === undefined ? 100 * item.radius * Math.PI / 180 : 0.9,
       };
@@ -355,7 +484,7 @@ export class GlobeView {
 
   #draw(): void {
     const chosen = this.#selected && this.#key(this.#selected);
-    this.#lights.set(this.#placed.map((item) => {
+    this.#lights.set(this.#placed.filter((item) => !item.orbit && !item.path).map((item) => {
       const spot = this.#spot(item);
       spot.chosen = spot.key === chosen;
       return spot;
@@ -435,7 +564,8 @@ export class GlobeView {
 
   focus(item: Item): void {
     if (item.lat === null || item.lon === null) return;
-    const altitude = Math.min(this.#globe.pointOfView().altitude, 1.6);
-    this.#globe.pointOfView({ lat: item.lat, lng: item.lon, altitude }, this.#still ? 0 : 900);
+    const altitude = item.mic ? 0.32 : item.orbit || item.path ? Math.max(Math.min(this.#globe.pointOfView().altitude, 2.4), 1.6) : Math.min(this.#globe.pointOfView().altitude, 1.6);
+    const fix = item.orbit && locate(item.orbit.rec, Date.now() + shown.shift);
+    this.#globe.pointOfView({ lat: fix ? fix.lat : item.lat, lng: fix ? fix.lon : item.lon, altitude }, this.#still ? 0 : 900);
   }
 }

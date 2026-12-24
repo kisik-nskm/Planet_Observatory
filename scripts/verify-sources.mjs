@@ -1,4 +1,4 @@
-// 6つの提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 9つの提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
 // 使い方： npm run check:sources
 //
 // 提供元に負担をかけないため、定期実行しない。人の名前や IP アドレスは出力しない。
@@ -7,10 +7,16 @@ import { randomUUID } from 'node:crypto';
 import { parseAurora } from '../src/feeds/aurora.ts';
 import { changesetUrl, parseChangesets, parseSequence } from '../src/feeds/osm.ts';
 import { parseQuakes } from '../src/feeds/quake.ts';
+import { FAR, RADIO_QUERY, parseRadio } from '../src/feeds/radio.ts';
+import { parseCsv, satelliteItem } from '../src/feeds/satellite.ts';
 import { sondeItem } from '../src/feeds/sonde.ts';
+import { SPACE_PATHS, parseSpace, xrayGrade } from '../src/feeds/space.ts';
+import { DETECTIONS_URL, FEEDS_URL, parseMics } from '../src/feeds/orca.ts';
 import { lookupUrl, parseEdit, parsePlaces } from '../src/feeds/wiki.ts';
 import { gkgUrl, parseGkg } from '../src/gdelt.ts';
 import { MqttConnection } from '../src/mqtt.ts';
+import { locate } from '../src/orbit.ts';
+import { extractAac, latestUrl, pieceUrl } from '../src/sound.ts';
 import { gunzip, unzipSingle } from '../src/unpack.ts';
 
 const HEADERS = { 'User-Agent': 'source-check/1.0', Origin: 'https://app.example.workers.dev' }; // 架空の配信元
@@ -95,7 +101,45 @@ async function osm() {
   return { sequence, 範囲のある編集: changesets.length, 新しさ: minutesAgo(changesets.map(({ at }) => at)) };
 }
 
-const sources = { sondehub, usgs, noaa, gdelt, wikimedia, osm };
+async function space() {
+  const host = 'https://services.swpc.noaa.gov';
+  const { speed, xray, kpNow, flares } = parseSpace(...await Promise.all(SPACE_PATHS.map((path) => json(host + path))));
+  check(speed.length > 0 && xray.length > 0 && kpNow.length > 0, '太陽風、X線、Kp のどれかを読めない');
+  return { 太陽風: `${speed.at(-1).value}km/秒`, X線: xrayGrade(xray.at(-1).value), Kp: kpNow.at(-1).value, フレア: flares.length, 新しさ: minutesAgo(xray.map(({ at }) => at)) };
+}
+
+/** 画面が使う種類は、2時間に1回しか取得できない（CelesTrak の規約）。画面の取得と重ならないように、ISS だけを取得する。 */
+async function celestrak() {
+  const [row] = parseCsv(await text('https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=csv'));
+  const { orbit, at } = satelliteItem(row, 'station', 'stations', () => null);
+  const { km, speed } = locate(orbit.rec, Date.now());
+  return { ISS: `高度${Math.round(km)}km、毎秒${speed.toFixed(1)}km`, 軌道データの新しさ: minutesAgo([at]) };
+}
+
+async function wspr() {
+  const { data } = await json(`https://db1.wspr.live/?query=${encodeURIComponent(RADIO_QUERY)}`);
+  const { items } = parseRadio(data, () => null);
+  check(items.length > 0 && items.every(({ path }) => path.km >= FAR), '電波の記録を読めない');
+  return { 電波: items.length, 新しさ: minutesAgo(items.map(({ at }) => at)) };
+}
+
+async function orcasound() {
+  const [feeds, detections] = await Promise.all([json(FEEDS_URL), json(DETECTIONS_URL)]);
+  const items = parseMics(feeds.data, detections.data, Date.now());
+  check(items.length > 0, '水中マイクの一覧を読めない');
+  let sound = 'なし';
+  for (const { id } of items) {
+    try {
+      const playlist = Number(await text(latestUrl(id)));
+      const frames = extractAac(new Uint8Array(await get(pieceUrl(id, playlist, Math.floor((Date.now() / 1000 - playlist) / 10) - 6))));
+      sound = `${id}（${frames.length}フレーム）`;
+      break;
+    } catch { /* 止まっている地点は飛ばす */ }
+  }
+  return { 地点: items.length, '24時間の報告': items.reduce((sum, { mic }) => sum + mic.total, 0), 読めた音: sound };
+}
+
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, gdelt, wikimedia, osm };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];

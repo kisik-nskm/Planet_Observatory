@@ -2,7 +2,7 @@ import type { Feed } from './feeds/feed.ts';
 import { LAYERS, type LayerId, type LayerState, type Mode } from './model.ts';
 
 /** 画面を作り直す間隔（ミリ秒）。受信のたびに作り直さないようにする。 */
-const PACE: Record<LayerId, number> = { sonde: 1000, quake: 0, aurora: 0, news: 0, wiki: 3000, osm: 0 };
+const PACE: Record<LayerId, number> = { sonde: 1000, quake: 0, aurora: 0, space: 0, satellite: 0, radio: 0, orca: 0, news: 0, wiki: 3000, osm: 0 };
 /** 画面を隠してから取得を止めるまでの時間。少しだけ隠したときに、つなぎ直さないようにする。 */
 const HIDE_WAIT = 20_000;
 /** 「更新が遅れています」と「LIVE」を見直す間隔 */
@@ -15,11 +15,13 @@ export class Hub {
   readonly #off = new Set<LayerId>();
   readonly #shown = new Map<LayerId, { at: number; look: string }>();
   readonly #timers = new Map<LayerId, ReturnType<typeof setTimeout>>();
+  readonly #hidden: () => void;
   #mode: Mode = 'earth';
   #visible = true;
 
-  constructor(create: (changed: (id: LayerId) => () => void) => Record<LayerId, Feed>, show: (id: LayerId, state: LayerState) => void) {
+  constructor(create: (changed: (id: LayerId) => () => void) => Record<LayerId, Feed>, show: (id: LayerId, state: LayerState) => void, hidden: () => void) {
     this.#show = show;
+    this.#hidden = hidden;
     this.#feeds = create((id) => () => this.#queue(id));
   }
 
@@ -47,6 +49,7 @@ export class Hub {
   #setVisible(visible: boolean): void {
     if (visible === this.#visible) return;
     this.#visible = visible;
+    if (!visible) this.#hidden();
     this.#sync();
   }
 

@@ -1,9 +1,12 @@
+import type { Mic } from './feeds/orca.ts';
+import type { Orbit } from './feeds/satellite.ts';
+import type { SpaceWeather } from './feeds/space.ts';
 import type { Article } from './news.ts';
 
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
-export type Shape = 'orb' | 'ring' | 'diamond' | 'target';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'news' | 'wiki' | 'osm';
+export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'news' | 'wiki' | 'osm';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';
@@ -49,6 +52,12 @@ export interface Item {
   comments?: Comment[];
   /** 点の円の中の色の割合。報道の論調の内訳に使う。 */
   shares?: { color: string; count: number }[];
+  /** 人工衛星の軌道。位置は表示する時刻から計算する。 */
+  orbit?: Orbit;
+  /** 電波の送信地点と受信地点 */
+  path?: { from: { lat: number; lon: number }; to: { lat: number; lon: number }; km: number };
+  /** 水中マイク */
+  mic?: Mic;
   facts: [string, string][];
   links: Link[];
   note?: string;
@@ -71,6 +80,8 @@ export interface LayerState {
   live: boolean;
   /** 取得の途中か、提供元が指定した時間を待っている。「再試行」を受け付けない。 */
   waiting: boolean;
+  /** 提供元の規約で、次に取得してよい時刻（ミリ秒） */
+  retryAt?: number;
   items: Item[];
   /** 続けて受信した風船の、これまでの位置。古い順。 */
   tracks?: Map<string, Item[]>;
@@ -78,6 +89,9 @@ export interface LayerState {
   auroras?: Aurora[];
   /** 報道の記事。items の代わりに使う。 */
   articles?: Article[];
+  space?: SpaceWeather;
+  /** 受信した電波の記録。古い順。 */
+  sets?: { receivedAt: number; items: Item[] }[];
   /** 点にできないものの件数。見出しと、名前ごとの件数。 */
   tally?: { title: string; rows: [string, number][] };
 }
@@ -89,7 +103,7 @@ export interface LayerInfo {
   shape: Shape;
   /** タブと吹き出しに出す短い名前 */
   tab: string;
-  kind: '観測値' | '予測値' | '機械分類' | '編集の記録';
+  kind: '観測値' | '予測値' | '計算値' | '機械分類' | '編集の記録';
   source: string;
   sourceUrl: string;
   license: string;
@@ -121,7 +135,36 @@ export const LAYERS: LayerInfo[] = [
     source: 'NOAA SWPC', sourceUrl: 'https://www.swpc.noaa.gov/products/aurora-30-minute-forecast',
     license: 'パブリックドメイン', licenseUrl: 'https://www.weather.gov/disclaimer',
     intervalText: '5分ごと',
-    about: '予測の強さです。実際に見えているオーロラではありません。',
+    about: '予測の強さです。実際に見えているオーロラではありません。明るさの変化は目立たせるための演出で、予測の強さは変わりません。',
+  },
+  {
+    id: 'space', mode: 'earth', name: '太陽風・地磁気・フレア', shape: 'arc', tab: '太陽風', kind: '観測値', unit: '',
+    source: 'NOAA SWPC', sourceUrl: 'https://www.swpc.noaa.gov/products/real-time-solar-wind',
+    license: 'パブリックドメイン', licenseUrl: 'https://www.weather.gov/disclaimer',
+    intervalText: '5分ごと',
+    about: '地球の周りの光の筋は、太陽風の流れを示す模式図です。筋の速さと数は、観測した速さと密度に合わせています。',
+  },
+  {
+    id: 'satellite', mode: 'earth', name: '人工衛星とデブリ', shape: 'square', tab: '衛星', kind: '計算値', unit: '機',
+    source: 'CelesTrak', sourceUrl: 'https://celestrak.org/',
+    license: '出典を示して利用', licenseUrl: 'https://celestrak.org/usage-policy.php',
+    intervalText: '2時間ごと（位置は手元で計算）',
+    about: '軌道のデータから計算した位置です。遠い軌道ほど高さを縮めて表示しています。',
+  },
+  {
+    id: 'radio', mode: 'earth', name: '微弱な短波の電波', shape: 'arc', tab: '電波', kind: '観測値', unit: '本',
+    source: 'WSPR Live', sourceUrl: 'https://wspr.live/',
+    license: '非商用で、誰でも無料で見られること', licenseUrl: 'https://wspr.live/',
+    intervalText: '10分ごと',
+    about: '3,000km 以上届いた電波を、周波数ごとに20本まで無作為に選んでいます。弧は最短の経路で、実際に通った経路ではありません。',
+  },
+  {
+    id: 'orca', mode: 'earth', name: 'シャチの声', shape: 'ring', tab: 'シャチ', kind: '観測値', unit: 'か所',
+    source: 'Orcasound', sourceUrl: 'https://www.orcasound.net/',
+    license: 'CC BY-NC-SA 4.0', licenseUrl: 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
+    intervalText: '10分ごと（音は再生中だけ）',
+    about: '米国ワシントン州の海の水中マイクです。点を選ぶと音を聞けます。ふだんは波と船の音で、鳴き声はまれです。',
+    traffic: '通信量は、再生中だけ1時間に約64MB。',
   },
   {
     id: 'news', mode: 'humanity', name: '世界の報道', shape: 'ring', tab: '報道', kind: '機械分類', unit: '件',

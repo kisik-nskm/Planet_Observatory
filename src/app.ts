@@ -1,6 +1,15 @@
 import type { Topology } from 'topojson-specification';
 import { Comments, type Bounds } from './comments.ts';
+import { chart } from './chart.ts';
+import { ORCA_COLOR } from './feeds/orca.ts';
+import { RADIO_COLORS } from './feeds/radio.ts';
+import { SAT_KINDS, type SatKind } from './feeds/satellite.ts';
+import { xrayGrade, type Reading, type SpaceWeather } from './feeds/space.ts';
+import { coord, num } from './format.ts';
+import { watchHints } from './hint.ts';
 import { GlobeView } from './globe.ts';
+import { locate } from './orbit.ts';
+import { SeaSound } from './sound.ts';
 import { OTHER, TONES, byKeyword, newsItems, siteName, toneCounts, toneIndex, toneText, type Article } from './news.ts';
 import {
   DEPTH_COLORS, LAYERS, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, WIKI_COLOR, layerInfo,
@@ -39,6 +48,13 @@ const conic = (shares: { color: string; count: number }[]): string => {
 const external = (url: string, text: string): HTMLElement =>
   h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text, h('span', { class: 'sr' }, '（別タブで開きます）'));
 
+/** 説明のバルーンを出す「?」。文は、囲む部品の data-hint に入れる。 */
+const mark = (name: string, hint: string): HTMLElement =>
+  h('button', { type: 'button', class: 'hint', 'aria-label': `${name}の説明`, 'aria-description': hint, 'data-focus': `hint-${name}` }, '?');
+/** 見出しなどと「?」。マウスは、見出しに重ねてもバルーンが出る。 */
+const hinted = (name: string, hint: string, ...children: Child[]): HTMLElement =>
+  h('span', { class: 'hinted', 'data-hint': hint }, ...children, mark(name, hint));
+
 const MODES: Record<Mode, { name: string; english: string }> = {
   earth: { name: '自然科学編', english: 'Earth Observatory' },
   humanity: { name: '社会科学編', english: 'Humanity Observatory' },
@@ -71,6 +87,7 @@ export interface Handlers {
   mode: (mode: Mode) => void;
   select: (item: Item | null) => void;
   showBots: (on: boolean) => void;
+  showKind: (kind: SatKind, on: boolean) => void;
 }
 
 export class App {
@@ -82,6 +99,9 @@ export class App {
   readonly #wide = matchMedia('(min-width: 960px)');
   readonly #layersPanel = h('div', { class: 'panel-body' });
   readonly #detailPanel = h('div', { class: 'panel-body' });
+  readonly #player = h('div', { class: 'player', hidden: true });
+  readonly #sound = new SeaSound(() => { this.#drawPlayer(); this.render(); });
+  readonly #kinds = new Set<SatKind>(['station', 'gps', 'weather', 'comm']);
   readonly #clock = h('time', { class: 'clock' });
   readonly #timeLabel = h('output', { class: 'time-label', for: 'time-range' });
   readonly #range = h('input', { id: 'time-range', type: 'range', min: '-60', max: '0', step: '1', value: '0' });
@@ -123,8 +143,8 @@ export class App {
         this.#panelHead('レイヤー', 'layers'),
         this.#layersPanel,
         h('div', { class: 'panel-foot' },
-          h('p', {}, '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。'),
-          h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い'))),
+          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。',
+            h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い')))),
       h('div', { class: 'controls', role: 'group', 'aria-label': '地球儀の操作' },
         this.#rotate,
         h('button', { type: 'button', onclick: () => { this.#setRotate(false); this.#globe.goTokyo(); } }, '東京付近へ'),
@@ -133,6 +153,7 @@ export class App {
         this.#speak),
       h('section', { class: 'panel detail', id: 'detail', 'aria-label': '一覧と詳細' },
         this.#panelHead('一覧と詳細', 'detail'),
+        this.#player,
         this.#detailPanel),
       h('div', { class: 'timeline' },
         h('label', { for: 'time-range' }, '時間軸'),
@@ -148,6 +169,7 @@ export class App {
     this.#detailPanel.addEventListener('pointerdown', hold);
     this.#detailPanel.addEventListener('pointerleave', () => { this.#holding = false; });
 
+    watchHints(root);
     this.#globe = new GlobeView(stage, world, (item) => this.select(item, false));
     this.#stage = stage;
     this.#comments = new Comments(stage, this.#globe, () => this.#open(), (item) => this.select(item, false));
@@ -163,9 +185,14 @@ export class App {
     }).observe(stage);
     this.#setRotate(!this.#globe.prefersStill);
     this.render();
+    // 選んだ衛星の高さと位置は、時間とともに変わる。
+    setInterval(() => { if (this.#selected?.orbit && !this.#holding) this.render(); }, 5000);
   }
 
   // ---- 外から呼ぶもの ----
+
+  /** 画面を隠して、取得を止めたとき。 */
+  quiet(): void { this.#sound.stop(); }
 
   setLayer(id: LayerId, state: LayerState): void {
     this.#states.set(id, state);
@@ -241,6 +268,9 @@ export class App {
     this.#globe.setItems(items, this.#selected);
     this.#globe.setTrack(this.#selected?.layer === 'sonde' ? this.#track(this.#selected.id) : []);
     this.#comments.setItems(items);
+    const space = shown.some((info) => info.id === 'space') ? this.#states.get('space')?.space : undefined;
+    const [speed, density] = [this.#reading(space?.speed), this.#reading(space?.density)];
+    this.#globe.setWind(speed && density ? { speed: speed.value, density: density.value } : null);
     this.#globe.setAurora(shown.some((info) => info.id === 'aurora') ? this.#aurora() : null);
 
     const past = this.#offsetMinutes < 0;
@@ -264,7 +294,7 @@ export class App {
   #hasRecord(id: LayerId): boolean {
     const state = this.#states.get(id);
     if (!state || state.phase === 'loading') return false;
-    return this.#offsetMinutes === 0 || id === 'quake' || (state.since !== null && state.since <= this.#shownAt())
+    return this.#offsetMinutes === 0 || id === 'quake' || id === 'space' || id === 'satellite' || id === 'orca' || (state.since !== null && state.since <= this.#shownAt())
       || (state.articles ?? state.items).some((item) => item.at <= this.#shownAt() && id !== 'sonde');
   }
 
@@ -273,6 +303,8 @@ export class App {
     if (!state || !this.#hasRecord(id)) return [];
     if (state.articles) return this.#newsItems();
     const until = this.#shownAt();
+    if (id === 'satellite' || id === 'orca') return state.items;
+    if (id === 'radio' && this.#offsetMinutes < 0) return state.sets?.findLast((set) => set.receivedAt <= until)?.items ?? [];
     if (id === 'sonde' && this.#offsetMinutes < 0) {
       return state.items.flatMap((item) => state.tracks?.get(item.id)?.findLast((each) => each.at <= until) ?? (item.at <= until ? item : []));
     }
@@ -350,6 +382,7 @@ export class App {
   }
 
   #setMode(mode: Mode): void {
+    this.#sound.stop();
     this.#mode = mode;
     this.#keyword = null;
     this.#tab = LAYERS.find((layer) => layer.mode === mode)!.id;
@@ -443,8 +476,9 @@ export class App {
 
   #card(info: LayerInfo): HTMLElement {
     const on = this.#enabled.has(info.id);
+    const hint = [info.about, info.traffic].filter(Boolean).join('\n');
     return h('section', { class: 'card', 'data-on': String(on) },
-      h('label', { class: 'switch' },
+      h('div', { class: 'card-head', 'data-hint': hint }, h('label', { class: 'switch' },
         h('input', {
           type: 'checkbox', role: 'switch', checked: on, 'data-focus': `switch-${info.id}`,
           onchange: (event: Event) => {
@@ -455,17 +489,17 @@ export class App {
               this.#selected = null;
               this.#handlers.select(null);
             }
+            if (!checked && info.id === 'orca') this.#sound.stop();
             this.#handlers.toggle(info.id, checked);
             this.render();
           },
         }),
-        h('span', { class: 'name' }, info.name),
-        h('span', { class: 'kind' }, info.kind)),
+        h('span', { class: 'name' }, info.name)), mark(info.name, hint), h('span', { class: 'kind' }, info.kind)),
       on && this.#status(info),
+      on && info.id === 'space' && this.#spaceNumbers(),
       on && this.#legend(info.id),
       on && info.id === 'news' && this.#keyword !== null && h('p', { class: 'status' }, h('span', {}, `「${this.#keyword}」だけを表示`),
         h('button', { type: 'button', 'data-focus': 'keyword-all', onclick: () => this.#setKeyword(null) }, 'すべて表示')),
-      (on || info.traffic !== undefined) && h('p', { class: 'about' }, on ? info.about : '', info.traffic ?? ''),
       on && info.id === 'wiki' && h('label', { class: 'option' },
         h('input', {
           type: 'checkbox', checked: this.#bots, 'data-focus': 'bots',
@@ -480,13 +514,14 @@ export class App {
     if (!this.#hasRecord(info.id)) return h('p', { class: 'status' }, 'この時刻の記録はありません');
     const updated = state.receivedAt === null ? null : h('span', {}, '更新 ', this.#time(state.receivedAt));
     if (state.phase === 'error') {
-      return h('p', { class: 'status bad', role: 'status' }, h('b', {}, '取得できませんでした'),
+      return h('p', { class: 'status bad', role: 'status' }, h('b', {}, '取得できませんでした'), state.retryAt !== undefined && state.waiting && h('span', {}, `再試行は ${clock(state.retryAt)} から`),
         h('button', { type: 'button', 'data-focus': `retry-${info.id}`, 'aria-disabled': state.waiting ? 'true' : undefined, onclick: () => this.#handlers.retry(info.id) }, '再試行'),
         state.receivedAt !== null && h('span', {}, '表示は ', this.#time(state.receivedAt), ' の値'));
     }
     if (state.phase === 'late') return h('p', { class: 'status warn', role: 'status' }, h('b', {}, '更新が遅れています'),
         state.receivedAt !== null && h('span', {}, '最後の更新 ', this.#time(state.receivedAt)));
     const count = this.#total(info.id);
+    if (info.id === 'space') return h('p', { class: 'status' }, updated);
     if (info.id !== 'aurora' && count === 0) {
       return h('p', { class: 'status' }, h('b', {}, '該当するデータはありません'), updated);
     }
@@ -511,6 +546,20 @@ export class App {
       case 'sonde': return rows([[SONDE_COLORS[0], '10km 未満'], [SONDE_COLORS[1], '10〜20km'], [SONDE_COLORS[2], '20km 以上']]);
       case 'quake': return rows([[DEPTH_COLORS.shallow, '70km 未満'], [DEPTH_COLORS.middle, '70〜300km'], [DEPTH_COLORS.deep, '300km 以上']]);
       case 'aurora': return h('div', { class: 'scale' }, h('span', {}, '弱い'), h('i', { 'aria-hidden': 'true' }), h('span', {}, '強い'));
+      case 'space': return h('ul', { class: 'legend' }, h('li', {}, h('span', { class: 'dot stream', 'aria-hidden': 'true' }), '太陽風の流れ（模式図）'));
+      case 'satellite': return h('div', { class: 'kinds', role: 'group', 'aria-label': '表示する種類' }, ...SAT_KINDS.map((kind) => h('label', { class: 'option' },
+        h('input', {
+          type: 'checkbox', checked: this.#kinds.has(kind.id), 'data-focus': `kind-${kind.id}`,
+          onchange: (event: Event) => {
+            const { checked } = event.target as HTMLInputElement;
+            if (checked) this.#kinds.add(kind.id); else this.#kinds.delete(kind.id);
+            if (!checked && this.#selected?.orbit?.kind === kind.id) this.#selected = null;
+            this.#handlers.showKind(kind.id, checked);
+          },
+        }), dot(kind.color, kind.id === 'debris' ? 'speck' : 'square'), h('span', {}, kind.name),
+        this.#kinds.has(kind.id) && h('small', {}, `${this.#visible('satellite').filter((item) => item.orbit!.kind === kind.id).length.toLocaleString('ja-JP')}${kind.id === 'debris' ? '個' : '機'}`))));
+      case 'radio': return rows(RADIO_COLORS.map(({ color, name }) => [color, name]));
+      case 'orca': return rows([[ORCA_COLOR, '水中マイクの場所']]);
       case 'news': return rows(TONES.map(({ color, name }) => [color, name]));
       case 'wiki': return rows([[WIKI_COLOR, '編集された記事の場所']]);
       case 'osm': return rows([[OSM_COLOR, '編集された範囲の中心']]);
@@ -545,10 +594,11 @@ export class App {
     const status = this.#status(info);
     const state = this.#states.get(id);
     if (id === 'aurora') {
-      return [status, h('p', { class: 'message' }, info.about),
-        h('p', { class: 'message' }, '北極と南極の周りに、予測の強さを色で重ねています。')];
+      return [status, h('h3', {}, hinted('予測の強さ', `北極と南極の周りに、予測の強さを色で重ねています。\n${info.about}`, '予測の強さ')), this.#legend('aurora')];
     }
     if (id === 'news') return [status, ...this.#newsList()];
+    if (id === 'space') return [status, ...this.#spaceList()];
+    if (id === 'satellite') return [status, ...this.#satelliteList()];
     const items = this.#visible(id);
     const placed = items.filter((item) => item.lat !== null);
     const unplaced = items.filter((item) => item.lat === null);
@@ -560,7 +610,7 @@ export class App {
       h('h3', {}, state.tally.title),
       h('ul', { class: 'tally' }, ...state.tally.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順' }[id];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順' }[id];
     return [status, ...section(placedTitle, placed), ...tally, ...section('場所のない記事', unplaced)];
   }
 
@@ -574,11 +624,10 @@ export class App {
     };
     if (this.#keyword === null) {
       if (articles.length === 0) return [];
-      return [h('h3', {}, 'キーワードごとの報道', h('small', {}, '選ぶと見出しを表示')),
+      return [h('h3', {}, hinted('キーワードごとの報道', '1つの記事を、複数のキーワードで数えることがあります。', 'キーワードごとの報道'), h('small', {}, '選ぶと見出しを表示')),
         h('ul', { class: 'rows' }, ...[...byKeyword(articles)].map(([keyword, list]) => h('li', {},
           h('button', { type: 'button', class: 'row keyword', 'data-focus': `keyword-${keyword}`, onclick: () => this.#setKeyword(keyword) },
-            h('span', { class: 'row-title' }, keyword), h('b', {}, `${list.length}件`), ...tones(list))))),
-        h('p', { class: 'message' }, '1つの記事を、複数のキーワードで数えることがあります。')];
+            h('span', { class: 'row-title' }, keyword), h('b', {}, `${list.length}件`), ...tones(list)))))];
     }
     return [
       h('button', { type: 'button', class: 'quiet back', 'data-focus': 'keywords', onclick: () => this.#setKeyword(null) }, 'キーワードの一覧に戻る'),
@@ -599,28 +648,140 @@ export class App {
       return h('a', { class: 'row', 'data-focus': `row-${item.layer}-${item.id}`, href: item.links[0]?.url, target: '_blank', rel: 'noopener noreferrer' }, ...body,
         this.#time(item.at, true), h('span', { class: 'sr' }, '（別タブで開きます）'));
     }
-    return h('button', { type: 'button', class: 'row', 'data-focus': `row-${item.layer}-${item.id}`, onclick: () => this.select(item) }, ...body, this.#time(item.at, true));
+    return h('button', { type: 'button', class: 'row', 'data-focus': `row-${item.layer}-${item.id}`, onclick: () => this.select(item) }, ...body, item.mic?.total !== 0 && this.#time(item.at, true));
   }
 
   #detail(item: Item): HTMLElement[] {
     const info = layerInfo(item.layer);
     const state = this.#states.get(item.layer);
+    const hint = [item.orbit && '白い線は、これから1周の間に通る場所です。位置・高度・速さは、軌道のデータから計算した値です。', item.note].filter(Boolean).join('\n');
     const fact = (name: string, value: Child): HTMLElement => h('div', {}, h('dt', {}, name), h('dd', {}, value));
     return [
       h('button', { type: 'button', class: 'quiet back', 'data-focus': 'back', onclick: () => this.#back() }, '一覧に戻る'),
       h('article', { class: 'item' },
-        h('p', { class: 'item-kind' }, itemDot(item), info.name, h('span', { class: 'kind' }, info.kind),
+        h('p', { class: 'item-kind' }, itemDot(item), hint === '' ? info.name : hinted(info.name, hint, info.name), h('span', { class: 'kind' }, info.kind),
           state?.live === true && item.layer !== 'news' && item.layer !== 'osm' && h('span', { class: 'live' }, 'LIVE')),
         h('h3', {}, item.title),
         item.depthKm !== undefined && this.#depthGauge(item),
         h('dl', {},
-          fact(item.timeLabel, this.#time(item.at)),
-          ...item.facts.map(([name, value]) => fact(name, value)),
+          ...item.mic && item.mic.total === 0 ? [] : [fact(item.timeLabel, this.#time(item.at))],
+          ...[...item.facts, ...this.#orbitFacts(item)].map(([name, value]) => fact(name, value)),
           fact('出典', external(info.sourceUrl, info.source))),
-        item.note !== undefined && h('p', { class: 'about' }, item.note),
+        ...item.mic ? this.#hearing(item) : [],
         item.links.length > 0 && h('ul', { class: 'links' }, ...item.links.slice(0, LIST_LIMIT).map((link) =>
           h('li', {}, external(link.url, link.text), link.note !== undefined && h('small', {}, link.note))))),
     ];
+  }
+
+  /** 表示する時刻までの、最後の値。 */
+  #reading(list: Reading[] | undefined): Reading | undefined {
+    return list?.findLast(({ at }) => at <= this.#shownAt());
+  }
+
+  #spaceNow(): { space: SpaceWeather; speed?: Reading; north?: Reading; kp?: Reading; xray?: Reading } | null {
+    const space = this.#states.get('space')?.space;
+    return space ? { space, speed: this.#reading(space.speed), north: this.#reading(space.north), kp: this.#reading(space.kpNow), xray: this.#reading(space.xray) } : null;
+  }
+
+  #spaceNumbers(): HTMLElement | false {
+    const now = this.#spaceNow();
+    if (!now) return false;
+    const cell = (name: string, value: string | undefined, unit: string): HTMLElement => h('div', {}, h('dt', {}, name), h('dd', {}, h('b', {}, value ?? '値なし'), value === undefined ? '' : unit));
+    return h('dl', { class: 'numbers' },
+      cell('太陽風の速さ', now.speed && num(now.speed.value, 0), 'km/秒'),
+      cell('Kp（推定値）', now.kp && num(now.kp.value), ''),
+      cell('X線の等級', now.xray && xrayGrade(now.xray.value), ''));
+  }
+
+  #spaceList(): HTMLElement[] {
+    const now = this.#spaceNow();
+    if (!now) return [];
+    const { space } = now;
+    const flares = space.flares.filter((flare) => flare.peak <= this.#shownAt());
+    const [at, mark] = [this.#now(), this.#shownAt()];
+    const hour = 3_600_000;
+    return [
+      chart({ title: '太陽風の速さ', readings: space.speed, from: at - hour, to: at, low: 200, high: 900, ticks: [[300, '300'], [600, '600'], [900, '900']], say: (v) => `${num(v, 0)}km/秒`, mark, hint: '地球から太陽の側へ約150万km離れた人工衛星の観測値です。' }, hinted),
+      chart({ title: '太陽の X線', readings: space.xray, from: at - 6 * hour, to: at, low: 1e-8, high: 1e-3, log: true, ticks: [[1e-7, 'B'], [1e-6, 'C'], [1e-5, 'M'], [1e-4, 'X']], say: xrayGrade, mark, hint: 'A・B・C・M・X の順に、1つ上がるごとに10倍強くなります。急に強くなるのが太陽フレアです。' }, hinted),
+      chart({ title: '地磁気の乱れ（Kp、推定値）', readings: space.kp, from: Math.floor(at / (3 * hour)) * 3 * hour - 69 * hour, to: Math.floor(at / (3 * hour)) * 3 * hour + 3 * hour, low: 0, high: 9, bars: 3 * hour, ticks: [[0, '0'], [3, '3'], [9, '9']], line: [5, '5以上は磁気嵐'], say: (v) => `Kp ${num(v)}`, mark, day: true, hint: '3時間ごとの推定値です。0〜9の10段階で、5以上が磁気嵐です。磁気嵐のときは、オーロラがいつもより低い緯度まで広がることがあります。' }, hinted),
+      h('h3', {}, '最近の太陽フレア', h('small', {}, `7日間に${flares.length}回`)),
+      h('ul', { class: 'tally' }, ...flares.slice(0, 10).map((flare) => h('li', {}, h('span', {}, this.#time(flare.peak)), h('b', {}, flare.grade)))),
+    ];
+  }
+
+  #satelliteList(): HTMLElement[] {
+    const items = this.#visible('satellite');
+    return SAT_KINDS.filter((kind) => this.#kinds.has(kind.id)).map((kind) => {
+      const list = items.filter((item) => item.orbit!.kind === kind.id);
+      return h('details', { class: 'group', open: kind.id === 'station', 'data-kind': kind.id },
+        h('summary', {}, dot(kind.color, kind.id === 'debris' ? 'speck' : 'square'), kind.name, h('small', {}, list.length > LIST_LIMIT ? `${list.length.toLocaleString('ja-JP')}件のうち${LIST_LIMIT}件` : `${list.length}件`)),
+        h('ul', { class: 'rows' }, ...list.slice(0, LIST_LIMIT).map((item) => h('li', {}, h('button', { type: 'button', class: 'row', 'data-focus': `row-satellite-${item.id}`, onclick: () => this.select(item) },
+          dot(kind.color, 'square'), h('span', { class: 'row-title' }, item.title), h('span', { class: 'row-sub' }, `${item.orbit!.launched === null ? '' : `${item.orbit!.launched}年打ち上げ　`}1周 ${num(item.orbit!.minutes, 0)}分`))))));
+    });
+  }
+
+  #orbitFacts(item: Item): [string, string][] {
+    if (!item.orbit) return [];
+    const fix = locate(item.orbit.rec, this.#shownAt());
+    const { minutes, origin, number, launched, kind } = item.orbit;
+    return [
+      ...fix ? [['高度', `${num(fix.km, 0)}km`], ['速さ', `毎秒 ${num(fix.speed)}km`], ['真下の地点', coord(fix.lat, fix.lon)]] as [string, string][] : [],
+      ['1周の時間', minutes < 120 ? `${num(minutes, 0)}分` : `${num(minutes / 60)}時間`], ...launched === null ? [] : [[kind === 'debris' ? '元の打ち上げ' : '打ち上げ', `${launched}年`] as [string, string]],
+      ...item.orbit.near.length > 0 ? [['ドッキング中', item.orbit.near.join('、')] as [string, string]] : [],
+      ...origin ? [['説明', origin] as [string, string]] : [], ['カタログ番号', number],
+    ];
+  }
+
+  /** 水中マイクの詳細。音は、押したときだけ再生する。 */
+  #hearing(item: Item): HTMLElement[] {
+    const { node, heard, total } = item.mic!;
+    const now = this.#sound.now;
+    const live = now?.node === node && now.live && now.phase !== 'ended' && now.phase !== 'error';
+    const kinds = (human: number, machine: number): string => [human > 0 && `人 ${human}件`, machine > 0 && `機械 ${machine}件`].filter(Boolean).join('　');
+    return [
+      hinted('いまの海の音', '数十秒前の音です。鳴き声が無いときは、波や船の音だけが聞こえます。通信量は1分に約1MBです。', h('button', { type: 'button', class: 'listen', 'data-focus': 'listen', onclick: () => (live ? this.#sound.stop() : this.#sound.playLive(node, item.title)) }, live ? '音を止める' : 'いまの海の音を聞く')),
+      h('h4', {}, hinted('報告', '報告は、聞いていた人の投稿と、機械の判定です。シャチ以外のクジラや、誤りを含むことがあります。', 'クジラ・シャチの鳴き声の報告'), h('small', {}, `過去24時間に${total}件`)),
+      heard.length === 0 ? h('p', { class: 'about' }, 'この地点の報告はありません。')
+        : h('ul', { class: 'heard' }, ...heard.slice(0, 12).map((each) => h('li', {}, h('span', {}, this.#time(each.from), h('small', {}, kinds(each.human, each.machine))),
+          h('button', { type: 'button', 'data-focus': `heard-${each.from}`, onclick: () => this.#sound.playPast(node, item.title, `${clock(each.from)} の音`, each.playlist, each.from) }, 'このときの音')))),
+    ];
+  }
+
+  /** 再生中だけ出す。音の高さ（縦）と強さ（明るさ）を、右から左へ流す。 */
+  #drawPlayer(): void {
+    const { now } = this.#sound;
+    this.#player.hidden = now === null;
+    if (!now) { this.#player.replaceChildren(); return; }
+    const text = { loading: '読み込んでいます', playing: now.label, error: '再生できませんでした', ended: `${now.label}（終わり）` }[now.phase];
+    const canvas = this.#player.querySelector('canvas') ?? h('canvas', { width: '312', height: '64', role: 'img', 'aria-label': '音の高さと強さの変化' });
+    this.#player.replaceChildren(h('p', {}, h('b', {}, now.name), h('span', { role: 'status' }, text),
+      h('button', { type: 'button', onclick: () => this.#sound.stop() }, now.phase === 'playing' || now.phase === 'loading' ? '止める' : '閉じる')), canvas,
+    h('p', { class: 'scale-note' }, h('span', {}, '上ほど高い音（約10kHzまで）'), h('span', {}, '音：Orcasound')));
+    if (now.phase === 'playing') this.#paintSound(canvas, now);
+  }
+
+  #paintSound(canvas: HTMLCanvasElement, playing: object): void {
+    const context = canvas.getContext('2d', { willReadFrequently: true })!;
+    let before = performance.now();
+    const step = (): void => {
+      const { analyser, now } = this.#sound;
+      if (!analyser || now !== playing || now.phase !== 'playing') return;
+      // 図の幅が12秒分。描画の間隔が開いても、時間の目盛りが変わらないようにする。
+      const wide = Math.floor((performance.now() - before) / 12_000 * canvas.width);
+      if (wide < 1) { requestAnimationFrame(step); return; }
+      before += wide / canvas.width * 12_000;
+      const bins = new Uint8Array(analyser.frequencyBinCount);
+      analyser.getByteFrequencyData(bins);
+      const top = Math.min(10_000 / (analyser.context.sampleRate / 2), 1) * bins.length;
+      context.drawImage(canvas, -wide, 0);
+      for (let y = 0; y < canvas.height; y += 1) {
+        const value = bins[Math.floor((1 - y / canvas.height) * (top - 1))] / 255;
+        context.fillStyle = `rgb(${Math.round(255 * Math.min(value * 1.7, 1))} ${Math.round(255 * value ** 1.8)} ${Math.round(60 + 140 * value ** 2)})`;
+        context.fillRect(canvas.width - wide, y, wide, 1);
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
 
   /** 地表から震源までの深さを、700km までの目盛りで示す。 */
@@ -636,8 +797,8 @@ export class App {
       h('p', {}, '世界の自然現象と人間の活動を観察する、非商用の個人サイトです。地震の注意喚起や予知のサービスではありません。'),
       h('h3', {}, '通信と保存'),
       h('p', {}, '表示するデータは、お使いのブラウザーが下の提供元から直接取得します。そのため、お使いの IP アドレスが提供元に伝わります。レイヤーをOFFにすると、その提供元への通信を止めます。'),
-      h('p', {}, 'OpenStreetMap のファイルは Amazon のサーバーから届くため、お使いの IP アドレスは Amazon にも伝わります。'),
-      h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。'),
+      h('p', {}, 'OpenStreetMap のファイルと Orcasound の音は Amazon のサーバーから届くため、お使いの IP アドレスは Amazon にも伝わります。'),
+      h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元への通信を減らすため、お使いのブラウザーに残します。'),
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},
         h('thead', {}, h('tr', {}, ...['レイヤー', '出典', '利用条件', '更新'].map((text) => h('th', { scope: 'col' }, text)))),
