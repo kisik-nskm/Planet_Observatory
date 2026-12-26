@@ -5,8 +5,8 @@ import type { Article } from './news.ts';
 
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
-export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'news' | 'wiki' | 'osm';
+export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';
@@ -71,6 +71,15 @@ export interface Aurora {
   receivedAt: number;
 }
 
+/** 1回に受信した一覧。時間軸で過去を表示するときに使う。 */
+export interface LayerSet {
+  receivedAt: number;
+  items: Item[];
+  /** 一覧が何のうちの何件かの説明 */
+  scope?: string;
+  tally?: LayerState['tally'];
+}
+
 export interface LayerState {
   phase: Phase;
   /** 最後に取得できた時刻（ミリ秒） */
@@ -92,6 +101,8 @@ export interface LayerState {
   space?: SpaceWeather;
   /** 受信した電波の記録。古い順。 */
   sets?: { receivedAt: number; items: Item[] }[];
+  /** 1回の受信ごとに入れ替わる一覧。古い順。 */
+  pages?: LayerSet[];
   /** 点にできないものの件数。見出しと、名前ごとの件数。 */
   tally?: { title: string; rows: [string, number][] };
 }
@@ -103,7 +114,7 @@ export interface LayerInfo {
   shape: Shape;
   /** タブと吹き出しに出す短い名前 */
   tab: string;
-  kind: '観測値' | '予測値' | '計算値' | '機械分類' | '編集の記録';
+  kind: '観測値' | '予測値' | '計算値' | '機械分類' | '編集の記録' | '登録の記録' | '集計値' | '自動検出';
   source: string;
   sourceUrl: string;
   license: string;
@@ -188,6 +199,27 @@ export const LAYERS: LayerInfo[] = [
     intervalText: '1分ごと',
     about: '直近10分。世界中の人が共同で作る地図です。編集された範囲の中心に表示。編集した人の場所ではありません。',
   },
+  {
+    id: 'paper', mode: 'humanity', name: 'Crossref の新着論文', shape: 'plus', tab: '論文', kind: '登録の記録', unit: 'の国・地域',
+    source: 'Crossref', sourceUrl: 'https://www.crossref.org/documentation/retrieve-metadata/rest-api/',
+    license: '書誌の情報は自由に利用可', licenseUrl: 'https://www.crossref.org/documentation/retrieve-metadata/',
+    intervalText: '10分ごと',
+    about: '論文の登録先の Crossref に、新しく登録された200件です。同じ論文の重複は除きます。著者の所属先の国に表示します。所属先のない論文は含まないため、国ごとの研究の量を比べるものではありません。登録の時刻は、出版の時刻と違うことがあります。',
+  },
+  {
+    id: 'traffic', mode: 'humanity', name: 'Cloudflare 経由の通信', shape: 'target', tab: '通信の割合', kind: '集計値', unit: 'の国・地域',
+    source: 'Cloudflare Radar', sourceUrl: 'https://radar.cloudflare.com/',
+    license: 'CC BY-NC 4.0', licenseUrl: 'https://creativecommons.org/licenses/by-nc/4.0/',
+    intervalText: '30分ごと',
+    about: '過去24時間に Cloudflare のネットワークを通った通信の、国・地域ごとの割合です。世界の通信の全体ではありません。',
+  },
+  {
+    id: 'drop', mode: 'humanity', name: 'インターネット通信量の急減', shape: 'triangle', tab: '通信の急減', kind: '自動検出', unit: 'の国・地域',
+    source: 'Cloudflare Radar', sourceUrl: 'https://radar.cloudflare.com/outage-center',
+    license: 'CC BY-NC 4.0', licenseUrl: 'https://creativecommons.org/licenses/by-nc/4.0/',
+    intervalText: '10分ごと',
+    about: '過去28日間に、国や通信会社の通信量が、いつもより大きく減った記録です。Cloudflare Radar が自動で検出したもので、すべての障害ではありません。',
+  },
 ];
 
 /** Wikipedia と OpenStreetMap の編集を、点と一覧に出す長さ */
@@ -201,6 +233,9 @@ export const depthColor = (km: number): string =>
 
 export const WIKI_COLOR = '#f2e38b';
 export const OSM_COLOR = '#8fe08f';
+export const PAPER_COLOR = '#c9b2ff';
+export const TRAFFIC_COLOR = '#6fbdf5';
+export const DROP_COLORS = { open: '#ff7d5c', ended: '#c7a49a' };
 export const SONDE_COLORS = ['#5fb0d3', '#9ad3e8', '#e9f8ff'];
 export const sondeColor = (km: number): string => SONDE_COLORS[km < 10 ? 0 : km < 20 ? 1 : 2];
 export const SONDE_EXAGGERATION = 20;

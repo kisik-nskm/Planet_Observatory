@@ -12,8 +12,8 @@ import { locate } from './orbit.ts';
 import { SeaSound } from './sound.ts';
 import { OTHER, TONES, byKeyword, newsItems, siteName, toneCounts, toneIndex, toneText, type Article } from './news.ts';
 import {
-  DEPTH_COLORS, LAYERS, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, WIKI_COLOR, layerInfo,
-  type Aurora, type Item, type LayerId, type LayerInfo, type LayerState, type Mode, type Shape,
+  DEPTH_COLORS, LAYERS, DROP_COLORS, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
+  type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Shape,
 } from './model.ts';
 import { clock, elapsed, fullClock, stamp } from './time.ts';
 import { zoomOfKey, type Zoom } from './zoom.ts';
@@ -81,6 +81,8 @@ function patch(parent: Element, fresh: Element[]): void {
   });
 }
 const LIST_LIMIT = 50;
+/** 1回の受信ごとに一覧が入れ替わるレイヤー */
+const SETS = new Set<LayerId>(['paper', 'traffic', 'drop']);
 /** 押し続けたときに、続けて変え始めるまでの時間と、1段階ごとの間隔（ミリ秒） */
 const [HOLD, REPEAT] = [400, 200];
 
@@ -148,7 +150,7 @@ export class App {
         this.#panelHead('レイヤー', 'layers'),
         this.#layersPanel,
         h('div', { class: 'panel-foot' },
-          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。',
+          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar だけは、このサイトのサーバーが代わりに取得します。',
             h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い')))),
       h('div', { class: 'controls', role: 'group', 'aria-label': '地球儀の操作' },
         this.#rotate,
@@ -306,7 +308,7 @@ export class App {
     const state = this.#states.get(id);
     if (!state || state.phase === 'loading') return false;
     return this.#offsetMinutes === 0 || id === 'quake' || id === 'space' || id === 'satellite' || id === 'orca' || (state.since !== null && state.since <= this.#shownAt())
-      || (state.articles ?? state.items).some((item) => item.at <= this.#shownAt() && id !== 'sonde');
+      || !SETS.has(id) && (state.articles ?? state.items).some((item) => item.at <= this.#shownAt() && id !== 'sonde');
   }
 
   #visible(id: LayerId): Item[] {
@@ -315,12 +317,18 @@ export class App {
     if (state.articles) return this.#newsItems();
     const until = this.#shownAt();
     if (id === 'satellite' || id === 'orca') return state.items;
+    if (SETS.has(id)) return this.#set(id)?.items ?? [];
     if (id === 'radio' && this.#offsetMinutes < 0) return state.sets?.findLast((set) => set.receivedAt <= until)?.items ?? [];
     if (id === 'sonde' && this.#offsetMinutes < 0) {
       return state.items.flatMap((item) => state.tracks?.get(item.id)?.findLast((each) => each.at <= until) ?? (item.at <= until ? item : []));
     }
     return state.items.filter((item) => (this.#offsetMinutes === 0 || item.at <= until)
       && item.at > until - (SPAN[id] ?? Infinity));
+  }
+
+  /** 表示する時刻までに受信した、最後の一覧。 */
+  #set(id: LayerId): LayerSet | undefined {
+    return this.#states.get(id)?.pages?.findLast((set) => this.#offsetMinutes === 0 || set.receivedAt <= this.#shownAt());
   }
 
   /** 選んだ風船の、表示する時刻までの軌跡。 */
@@ -546,6 +554,7 @@ export class App {
         h('span', { class: 'name' }, info.name)), mark(info.name, hint), h('span', { class: 'kind' }, info.kind)),
       on && this.#status(info),
       on && info.id === 'space' && this.#spaceNumbers(),
+      on && this.#scope(info.id),
       on && this.#legend(info.id),
       on && info.id === 'news' && this.#keyword !== null && h('p', { class: 'status' }, h('span', {}, `「${this.#keyword}」だけを表示`),
         h('button', { type: 'button', 'data-focus': 'keyword-all', onclick: () => this.#setKeyword(null) }, 'すべて表示')),
@@ -571,7 +580,7 @@ export class App {
         state.receivedAt !== null && h('span', {}, '最後の更新 ', this.#time(state.receivedAt)));
     const count = this.#total(info.id);
     if (info.id === 'space') return h('p', { class: 'status' }, updated);
-    if (info.id !== 'aurora' && count === 0) {
+    if (info.id !== 'aurora' && count === 0 && this.#visible(info.id).length === 0) {
       return h('p', { class: 'status' }, h('b', {}, '該当するデータはありません'), updated);
     }
     const aurora = info.id === 'aurora' && this.#aurora();
@@ -583,9 +592,17 @@ export class App {
       h('b', {}, `${this.#total(info.id).toLocaleString('ja-JP')}${info.unit}`), updated);
   }
 
+  /** 一覧が何のうちの何件か。 */
+  #scope(id: LayerId): HTMLElement | false {
+    const scope = this.#set(id)?.scope;
+    return scope !== undefined && h('p', { class: 'status' }, scope);
+  }
+
   /** 報道は1地点に複数の記事があるため、地点の数ではなく記事の件数を数える。 */
   #total(id: LayerId): number {
-    return id === 'news' ? this.#articles(true).length : this.#visible(id).length;
+    if (id === 'news') return this.#articles(true).length;
+    const items = this.#visible(id);
+    return SETS.has(id) ? items.filter((item) => item.lat !== null).length : items.length;
   }
 
   #legend(id: LayerId): HTMLElement {
@@ -612,6 +629,9 @@ export class App {
       case 'news': return rows(TONES.map(({ color, name }) => [color, name]));
       case 'wiki': return rows([[WIKI_COLOR, '編集された記事の場所']]);
       case 'osm': return rows([[OSM_COLOR, '編集された範囲の中心']]);
+      case 'paper': return rows([[PAPER_COLOR, '著者の所属先の国（大きさは論文の数）']]);
+      case 'traffic': return rows([[TRAFFIC_COLOR, '国・地域（大きさは割合）']]);
+      case 'drop': return rows([[DROP_COLORS.open, '終わりの記録なし'], [DROP_COLORS.ended, '終わった急減']]);
     }
   }
 
@@ -651,16 +671,18 @@ export class App {
     const items = this.#visible(id);
     const placed = items.filter((item) => item.lat !== null);
     const unplaced = items.filter((item) => item.lat === null);
-    const section = (title: string, list: Item[]): HTMLElement[] => list.length === 0 ? [] : [
-      h('h3', {}, title, h('small', {}, list.length > LIST_LIMIT ? `${list.length}件のうち${LIST_LIMIT}件` : `${list.length}${info.unit}`)),
+    const section = (title: string, list: Item[], unit = info.unit): HTMLElement[] => list.length === 0 ? [] : [
+      h('h3', {}, title, h('small', {}, list.length > LIST_LIMIT ? SETS.has(id) ? `${list.length}${unit}のうち${LIST_LIMIT}` : `${list.length}件のうち${LIST_LIMIT}件` : `${list.length}${unit}`)),
       h('ul', { class: 'rows' }, ...list.slice(0, LIST_LIMIT).map((item) => h('li', {}, this.#row(item)))),
     ];
-    const tally = this.#offsetMinutes === 0 && state?.tally && state.tally.rows.length > 0 ? [
-      h('h3', {}, state.tally.title),
-      h('ul', { class: 'tally' }, ...state.tally.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
+    const left = this.#set(id)?.tally ?? (this.#offsetMinutes === 0 ? state?.tally : undefined);
+    const tally = left && left.rows.length > 0 ? [
+      h('h3', {}, left.title),
+      h('ul', { class: 'tally' }, ...left.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順' }[id];
-    return [status, ...section(placedTitle, placed), ...tally, ...section('場所のない記事', unplaced)];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
+    const scope = this.#scope(id);
+    return [status, ...scope ? [scope] : [], ...section(placedTitle, placed), ...tally, ...id === 'drop' ? section('地図に出していないもの', unplaced, '件') : section('場所のない記事', unplaced)];
   }
 
   /** キーワードごとの件数と論調、または選んだキーワードの見出し。 */
@@ -847,6 +869,7 @@ export class App {
       h('h3', {}, '通信と保存'),
       h('p', {}, '表示するデータは、お使いのブラウザーが下の提供元から直接取得します。そのため、お使いの IP アドレスが提供元に伝わります。レイヤーをOFFにすると、その提供元への通信を止めます。'),
       h('p', {}, 'OpenStreetMap のファイルと Orcasound の音は Amazon のサーバーから届くため、お使いの IP アドレスは Amazon にも伝わります。'),
+      h('p', {}, '「Cloudflare 経由の通信」と「インターネット通信量の急減」は、このサイトのサーバーが Cloudflare Radar から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元への通信を減らすため、お使いのブラウザーに残します。'),
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},

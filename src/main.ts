@@ -5,15 +5,18 @@ import { AuroraFeed } from './feeds/aurora.ts';
 import { NewsFeed } from './feeds/news.ts';
 import { OrcaFeed } from './feeds/orca.ts';
 import { OsmFeed } from './feeds/osm.ts';
+import { paperSource } from './feeds/papers.ts';
 import { QuakeFeed } from './feeds/quake.ts';
+import { dropSource, trafficSource } from './feeds/radar.ts';
 import { RadioFeed } from './feeds/radio.ts';
 import { SatelliteFeed } from './feeds/satellite.ts';
+import { SetFeed } from './feeds/sets.ts';
 import { SondeFeed } from './feeds/sonde.ts';
 import { SpaceFeed } from './feeds/space.ts';
 import { WikiFeed } from './feeds/wiki.ts';
 import { Hub } from './hub.ts';
 import type { LayerId } from './model.ts';
-import { countryFinder } from './places.ts';
+import { countryFinder, countryIndex } from './places.ts';
 import './styles.css';
 
 const topology = world as unknown as Topology;
@@ -22,6 +25,7 @@ const off: LayerId[] = matchMedia('(max-width: 959px)').matches ? ['wiki'] : [];
 let sonde!: SondeFeed;
 let satellite!: SatelliteFeed;
 const country = countryFinder(topology);
+const places = countryIndex(topology);
 let wiki!: WikiFeed;
 
 const app = new App(document.querySelector<HTMLElement>('#app')!, topology, Date.now, {
@@ -44,6 +48,9 @@ const hub = new Hub((changed) => ({
   news: new NewsFeed(changed('news')),
   wiki: wiki = new WikiFeed(changed('wiki')),
   osm: new OsmFeed(changed('osm'), country),
+  paper: new SetFeed(changed('paper'), paperSource(places)),
+  traffic: new SetFeed(changed('traffic'), trafficSource(places)),
+  drop: new SetFeed(changed('drop'), dropSource(places)),
 }), (id, state) => app.setLayer(id, state), () => app.quiet());
 
 for (const id of off) hub.setOn(id, false);

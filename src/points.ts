@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry, Color, CustomBlending, OneFactor, OneM
 import type { Shape } from './model.ts';
 
 const GLOBE = 100;
-const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0 };
+const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0, triangle: 6, plus: 7 };
 
 /** 色の文字列から赤・緑・青の値を求める。同じ色は計算し直さない。 */
 const known = new Map<string, [number, number, number]>();
@@ -68,7 +68,7 @@ const vertexShader = /* glsl */ `
     vShow = smoothstep(-0.5, 0.35, gap);
 
     gl_Position = projectionMatrix * viewMatrix * vec4(place, 1.0);
-    float least = vShape > 0.5 && vShape < 1.5 ? 4.4 : vShape > 4.5 ? 1.0 : vShape > 3.5 ? 1.5 : 2.7;
+    float least = vShape > 0.5 && vShape < 1.5 ? 4.4 : vShape > 5.5 ? 2.2 : vShape > 4.5 ? 1.0 : vShape > 3.5 ? 1.5 : 2.7;
     float size = clamp(aLook.w * uPixel / length(ray), least, 12.0) * (1.0 + vGlow * 1.15) * (1.0 + vChosen * 0.35);
     gl_PointSize = 2.0 * size * REACH * uRatio;
     if (vShow < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -95,9 +95,14 @@ const fragmentShader = /* glsl */ `
     bool diamond = vShape > 1.5 && vShape < 2.5;
     bool target = vShape > 2.5 && vShape < 3.5;
     bool square = vShape > 3.5 && vShape < 4.5;
-    bool speck = vShape > 4.5;
+    bool speck = vShape > 4.5 && vShape < 5.5;
+    bool triangle = vShape > 5.5 && vShape < 6.5;
+    bool plus = vShape > 6.5;
+    bool plain = square || speck || triangle || plus;
 
-    float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : square ? max(abs(at.x), abs(at.y)) * 1.12 : r;
+    float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : square ? max(abs(at.x), abs(at.y)) * 1.12
+      : triangle ? max(abs(at.x) * 0.866 + at.y * 0.5, -at.y) * 1.55
+      : plus ? min(max(abs(at.x), abs(at.y) * 2.6), max(abs(at.y), abs(at.x) * 2.6)) * 0.92 : r;
     float body = 1.0 - smoothstep(1.0 - soft, 1.0 + soft, edge);
     vec3 color = vColor;
     if (ring) {
@@ -109,7 +114,7 @@ const fragmentShader = /* glsl */ `
     float bulge = sqrt(max(1.0 - edge * edge, 0.0));
     float light = 0.70 + 0.30 * dot(vec3(at, bulge), normalize(vec3(-0.5, 0.6, 0.62)));
     float shine = exp(-dot(at - vec2(-0.30, 0.34), at - vec2(-0.30, 0.34)) * 9.0);
-    vec3 face = mix(color * light, vec3(1.0), ring ? 0.0 : square || speck ? 0.0 : 0.42 * exp(-r * r * 2.0) + 0.55 * shine);
+    vec3 face = mix(color * light, vec3(1.0), ring || plain ? 0.0 : 0.42 * exp(-r * r * 2.0) + 0.55 * shine);
     if (ring) {
       float hole = 1.0 - smoothstep(0.50 - soft, 0.50 + soft, r);
       float ridge = exp(-pow((r - 0.76) * 5.0, 2.0));
@@ -122,12 +127,12 @@ const fragmentShader = /* glsl */ `
     // 明るい地面の上でも見えるように、点のすぐ外側を暗くしてから光を重ねる。
     float shade = (1.0 - body) * exp(-max(edge - 1.0, 0.0) * 3.2) * 0.42;
     float fall = pow(max(1.0 - r / REACH, 0.0), 2.0);
-    float halo = (1.0 - body) * fall * exp(-max(r - 1.0, 0.0) * mix(1.25, 0.55, vGlow)) * mix(speck ? 0.06 : square ? 0.12 : 0.34 + 0.16 * vBreath, 1.25, vGlow);
+    float halo = (1.0 - body) * fall * exp(-max(r - 1.0, 0.0) * mix(1.25, 0.55, vGlow)) * mix(speck ? 0.06 : plain ? 0.12 : 0.34 + 0.16 * vBreath, 1.25, vGlow);
     vec3 glow = mix(color, vec3(1.0), 0.18 * vGlow);
     vec3 lit = face * body + glow * (halo + line) + vec3(mark);
     float alpha = clamp(body + shade + halo * 0.45 + line + mark, 0.0, 1.0);
-    // 人工衛星は数が多いので、ほかのレイヤーの点より暗くする。選んだ点と、吹き出しを出した点は元の明るさにする。
-    float calm = square || speck ? mix(0.58, 1.0, max(vGlow, vChosen)) : 1.0;
+    // 人工衛星は数が多いので、ほかのレイヤーの点より暗くする。三角と十字も、球の点より目立たないように少し暗くする。選んだ点と、吹き出しを出した点は元の明るさにする。
+    float calm = plain ? mix(square || speck ? 0.58 : 0.8, 1.0, max(vGlow, vChosen)) : 1.0;
     gl_FragColor = vec4(lit, alpha) * vShow * calm;
   }
 `;
