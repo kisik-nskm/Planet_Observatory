@@ -1,9 +1,13 @@
 const ZONE = 'Asia/Tokyo';
 const clockFormat = new Intl.DateTimeFormat('ja-JP', { timeZone: ZONE, hour: '2-digit', minute: '2-digit' });
 const dayFormat = new Intl.DateTimeFormat('ja-JP', { timeZone: ZONE, month: 'numeric', day: 'numeric' });
+const monthFormat = new Intl.DateTimeFormat('en-US', { timeZone: ZONE, month: '2-digit' });
 const fullFormat = new Intl.DateTimeFormat('ja-JP', {
   timeZone: ZONE, month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit',
 });
+
+/** 日本時間の月。01 から 12。 */
+export const monthOf = (at: number): string => monthFormat.format(at).slice(0, 2);
 
 export const clock = (at: number): string => clockFormat.format(at);
 export const fullClock = (at: number): string => fullFormat.format(at);

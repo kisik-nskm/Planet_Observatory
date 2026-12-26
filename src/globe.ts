@@ -2,12 +2,10 @@ import Globe, { type GlobeInstance } from 'globe.gl';
 import { geoEquirectangular, geoGraticule10, geoPath } from 'd3-geo';
 import {
   BufferGeometry, CanvasTexture, DataTexture, Line, LineBasicMaterial, LinearFilter, RedFormat, RepeatWrapping,
-  SRGBColorSpace, ShaderMaterial, TextureLoader, UnsignedByteType, Vector3, type Camera, type PerspectiveCamera,
+  ShaderMaterial, UnsignedByteType, Vector3, Vector4, type Camera, type PerspectiveCamera,
 } from 'three';
 import { feature, mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
-import dayUrl from './assets/earth-day.jpg';
-import nightUrl from './assets/earth-night.jpg';
 import { SONDE_EXAGGERATION, layerInfo, type Aurora, type Item } from './model.ts';
 import { Arcs } from './arcs.ts';
 import { auroraPulse } from './pulse.ts';
@@ -15,7 +13,8 @@ import { Wind } from './flow.ts';
 import { locate, shown, squash } from './orbit.ts';
 import { Lights, type Light } from './points.ts';
 import { Sky } from './sky.ts';
-import { subsolarPoint } from './time.ts';
+import { Surface } from './surface.ts';
+import { monthOf, subsolarPoint } from './time.ts';
 import { FAR, NEAR, approach, limitOf, zoomed, type Zoom } from './zoom.ts';
 
 const EARTH_RADIUS_KM = 6371;
@@ -40,11 +39,15 @@ const vertexShader = /* glsl */ `
 `;
 
 // uMap の赤は陸、緑は海岸線と国境、青は経緯線。uDay と uNight は NASA の画像で、読み込むまでは uMap だけで描く。
+// uRect と uNightRect は、画像が表す範囲（左下の位置、幅と高さ）。地球全体の画像では 0, 0, 1, 1。
 const fragmentShader = /* glsl */ `
   uniform sampler2D uMap;
   uniform sampler2D uDay;
   uniform sampler2D uNight;
   uniform float uPhoto;
+  uniform vec4 uRect;
+  uniform vec4 uNightRect;
+  uniform float uAlpha;
   uniform sampler2D uAurora;
   uniform float uAuroraOn;
   uniform float uAuroraPulse;
@@ -53,14 +56,15 @@ const fragmentShader = /* glsl */ `
   varying vec3 vNormalWorld;
   varying vec3 vWorld;
   void main() {
-    vec3 map = texture2D(uMap, vUv).rgb;
+    vec2 place = (vUv - uRect.xy) / uRect.zw;
+    vec3 map = texture2D(uMap, place).rgb;
     vec3 normal = normalize(vNormalWorld);
     vec3 view = normalize(cameraPosition - vWorld);
     float sun = dot(normal, uSunDirection);
     float facing = max(dot(normal, view), 0.0);
 
     vec3 ground = mix(vec3(0.012, 0.045, 0.085), vec3(0.16, 0.19, 0.12), map.r);
-    ground = mix(ground, texture2D(uDay, vUv).rgb, uPhoto);
+    ground = mix(ground, texture2D(uDay, place).rgb, uPhoto);
 
     // 太陽が低いほど光が大気を長く通り、青が減って赤みが残る。
     float path = 1.0 / (max(sun, 0.0) + 0.05);
@@ -77,7 +81,7 @@ const fragmentShader = /* glsl */ `
 
     // 夜側は、月明かりほどの地面と街の明かり。
     float night = 1.0 - smoothstep(-0.16, 0.04, sun);
-    vec3 lamps = max(texture2D(uNight, vUv).rgb - vec3(0.018, 0.026, 0.052), 0.0) * uPhoto;
+    vec3 lamps = max(texture2D(uNight, (vUv - uNightRect.xy) / uNightRect.zw).rgb - vec3(0.018, 0.026, 0.052), 0.0) * uPhoto;
     color += night * (ground * vec3(0.050, 0.066, 0.100) + map.r * vec3(0.0045, 0.0065, 0.0100) + lamps * vec3(1.75, 1.35, 0.85));
 
     color += map.g * mix(vec3(0.030, 0.045, 0.055), vec3(0.10, 0.12, 0.12), smoothstep(-0.1, 0.2, sun));
@@ -93,7 +97,7 @@ const fragmentShader = /* glsl */ `
     float glow = smoothstep(0.02, 0.45, aurora);
     color = mix(color, mix(vec3(0.10, 0.62, 0.42), vec3(0.78, 1.0, 0.62), glow), min(glow * 1.5, 0.85) * min(uAuroraPulse, 1.0));
     color += mix(vec3(0.05, 0.55, 0.32), vec3(0.45, 0.8, 0.4), glow) * glow * max(uAuroraPulse - 1.0, 0.0);
-    gl_FragColor = vec4(color, 1.0);
+    gl_FragColor = vec4(color, uAlpha);
     #include <colorspace_fragment>
   }
 `;
@@ -138,6 +142,7 @@ interface Mark {
 export class GlobeView {
   readonly #globe: GlobeInstance;
   readonly #material: ShaderMaterial;
+  readonly #surface: Surface;
   readonly #still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   readonly #element: HTMLElement;
   readonly #ringMarks = new Map<string, Mark>();
@@ -164,6 +169,8 @@ export class GlobeView {
   #limit: Zoom | null = null;
   /** それ以上拡大か縮小ができない向きが変わったとき。 */
   onLimit: (limit: Zoom | null) => void = () => {};
+  /** 出ている昼の画像の月（01 から 12）が変わったとき。 */
+  onMonth: (month: string) => void = () => {};
   #placed: Item[] = [];
   #selected: Item | null = null;
 
@@ -182,10 +189,14 @@ export class GlobeView {
         uDay: { value: empty },
         uNight: { value: empty },
         uPhoto: { value: 0 },
+        uRect: { value: new Vector4(0, 0, 1, 1) },
+        uNightRect: { value: new Vector4(0, 0, 1, 1) },
+        uAlpha: { value: 1 },
         uSunDirection: { value: this.#sky.direction },
       },
     });
-    this.#loadPhotos();
+    this.#surface = new Surface(this.#material, world, () => this.#globe.renderer());
+    this.#surface.onMonth = (month) => this.onMonth(month);
 
     this.#globe = new Globe(element, { animateIn: false, waitForGlobeReady: false })
       .backgroundColor('#00000000')
@@ -206,7 +217,8 @@ export class GlobeView {
       });
 
     this.#orbit.visible = false;
-    this.#globe.scene().add(this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#sats.object, this.#lights.object);
+    this.#globe.renderer().domElement.addEventListener('webglcontextrestored', () => this.#surface.restore());
+    this.#globe.scene().add(this.#surface.object, this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#sats.object, this.#lights.object);
     this.#animate();
     this.#listen(onPick);
     const controls = this.#globe.controls();
@@ -228,6 +240,7 @@ export class GlobeView {
     this.#wind.step(tick);
     this.#arcs.step(tick);
     this.#stepZoom(tick);
+    this.#surface.step(tick, this.#globe.camera(), this.#sky.direction);
     if (this.#flying.length === 0) return;
     const now = Date.now() + shown.shift;
     if (now < this.#flight.from || now >= this.#flight.to + STEP) this.#fly(now);
@@ -368,25 +381,7 @@ export class GlobeView {
     const { lat, lon } = subsolarPoint(at);
     this.#sky.setDirection(this.#globe.getCoords(lat, lon, 0));
     shown.shift = at - Date.now();
-  }
-
-  /** 昼と夜の画像がそろってから切り替える。読み込めないときは、陸と海の色だけで描き続ける。 */
-  async #loadPhotos(): Promise<void> {
-    const loader = new TextureLoader();
-    try {
-      const [day, night] = await Promise.all([loader.loadAsync(dayUrl), loader.loadAsync(nightUrl)]);
-      for (const texture of [day, night]) {
-        texture.colorSpace = SRGBColorSpace;
-        texture.wrapS = RepeatWrapping;
-        texture.anisotropy = 8;
-      }
-      const { uDay, uNight, uPhoto } = this.#material.uniforms;
-      uDay.value = day;
-      uNight.value = night;
-      uPhoto.value = 1;
-    } catch {
-      console.warn('地球の画像を読み込めませんでした');
-    }
+    this.#surface.setMonth(monthOf(at));
   }
 
   /** 太陽が画面のどこにあるか。画面の後ろ側にあるときは null。 */

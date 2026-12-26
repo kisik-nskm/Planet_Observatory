@@ -15,7 +15,7 @@ import {
   DEPTH_COLORS, LAYERS, DROP_COLORS, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
   type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Shape,
 } from './model.ts';
-import { clock, elapsed, fullClock, stamp } from './time.ts';
+import { clock, elapsed, fullClock, monthOf, stamp } from './time.ts';
 import { zoomOfKey, type Zoom } from './zoom.ts';
 
 type Child = Node | string | null | false;
@@ -131,12 +131,15 @@ export class App {
   #bots = false;
   /** 一覧を押している間や、一覧の上にマウスがある間は、行が動かないように一覧の更新を待たせる。 */
   #holding = false;
+  /** 「出典とデータの扱い」に出す、昼の画像の月。 */
+  readonly #surfaceMonth = h('span');
 
   constructor(root: HTMLElement, world: Topology, now: () => number, handlers: Handlers, off: LayerId[]) {
     this.#enabled = new Set(LAYERS.map((layer) => layer.id).filter((id) => !off.includes(id)));
     this.#root = root;
     this.#now = now;
     this.#handlers = handlers;
+    this.#surfaceMonth.textContent = String(Number(monthOf(now())));
     this.#about = this.#aboutDialog();
     const stage = h('div', { class: 'stage', 'aria-label': '地球儀。点は「一覧と詳細」からも選べます。', role: 'img' });
 
@@ -179,6 +182,7 @@ export class App {
 
     watchHints(root);
     this.#globe = new GlobeView(stage, world, (item) => this.select(item, false));
+    this.#globe.onMonth = (month) => { this.#surfaceMonth.textContent = String(Number(month)); };
     this.#stage = stage;
     this.#globe.onLimit = (limit) => {
       this.#zoomIn.setAttribute('aria-disabled', String(limit === 1));
@@ -880,8 +884,8 @@ export class App {
           h('td', {}, external(info.licenseUrl, info.license)),
           h('td', {}, info.intervalText)))))),
       h('p', {}, '地図の形は ', external('https://www.naturalearthdata.com/', 'Natural Earth'), '（パブリックドメイン）。国境の線は、特定の立場を示すものではありません。'),
-      h('p', {}, '昼の地表は ', external('https://visibleearth.nasa.gov/images/73909/december-blue-marble-next-generation-w-topography-and-bathymetry', 'NASA Blue Marble'),
-        '（2004年12月）、夜の街の明かりは ', external('https://visibleearth.nasa.gov/images/144898/earth-at-night-black-marble-2016-color-maps', 'NASA Black Marble'),
+      h('p', {}, '昼の地表は ', external('https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry', 'NASA Blue Marble'),
+        '（2004年', this.#surfaceMonth, '月）の画像で、表示している月に合わせて替わります。夜の街の明かりは ', external('https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps', 'NASA Black Marble'),
         '（2016年）の画像です。いまの雲・雪・停電は映りません。太陽の方向と昼夜の境は、表示している時刻から計算しています。'),
       h('form', { method: 'dialog' }, h('button', {}, '閉じる')));
     dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
