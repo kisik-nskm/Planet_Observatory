@@ -16,6 +16,7 @@ import { Trails } from './trails.ts';
 import { Sky } from './sky.ts';
 import { Surface } from './surface.ts';
 import { monthOf, subsolarPoint } from './time.ts';
+import { Touch } from './touch.ts';
 import { FAR, NEAR, approach, limitOf, zoomed, type Zoom } from './zoom.ts';
 
 const EARTH_RADIUS_KM = 6371;
@@ -174,6 +175,8 @@ export class GlobeView {
   #limit: Zoom | null = null;
   /** それ以上拡大か縮小ができない向きが変わったとき。 */
   onLimit: (limit: Zoom | null) => void = () => {};
+  /** 地球の向きを変える操作が始まったとき。 */
+  onTouch: () => void = () => {};
   /** 出ている昼の画像の月（01 から 12）が変わったとき。 */
   onMonth: (month: string) => void = () => {};
   #placed: Item[] = [];
@@ -343,6 +346,19 @@ export class GlobeView {
       const item = this.#nearest(clientX, clientY, pointerType === 'touch' ? 22 : 12);
       if (item) onPick(item);
     });
+    const touch = new Touch();
+    element.addEventListener('pointerdown', (event) => { if (touch.down(event, this.#onEarth(event.clientX, event.clientY))) this.onTouch(); });
+    element.addEventListener('pointermove', (event) => { if (touch.move(event)) this.onTouch(); });
+    element.addEventListener('pointerup', (event) => touch.up(event));
+    element.addEventListener('pointercancel', (event) => touch.up(event));
+  }
+
+  /** 画面上の位置が地球の上か。点や線のある宇宙の部分は含まない。 */
+  #onEarth(clientX: number, clientY: number): boolean {
+    const { left, top, width, height } = this.#element.getBoundingClientRect();
+    const camera = this.#globe.camera();
+    const ray = this.#point.set((clientX - left) / width * 2 - 1, 1 - (clientY - top) / height * 2, 0.5).unproject(camera).sub(camera.position).normalize();
+    return Math.sqrt(Math.max(camera.position.lengthSq() - camera.position.dot(ray) ** 2, 0)) <= 100;
   }
 
   /** 画面上の位置から reach ピクセル以内で、最も近い点。地球の裏側の点は選ばない。 */
