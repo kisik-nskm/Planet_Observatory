@@ -122,7 +122,7 @@ test('Worker は、漂流ブイを1つずつ順に問い合わせ、トークン
   body = `${HEAD}1,2026-12-26T06:00:00Z,1,1,20\n`;
   calls.length = 0;
   const first = await get('/api/buoys');
-  assert.match(first.headers.get('content-type')!, /^text\/csv/);
+  assert.match(first.headers.get('content-type')!, /^text\/plain/);
   assert.equal(parseFixes(await first.text()).length, 4);
   await get('/api/buoys');
   assert.deepEqual([calls.length, most], [4, 1]);
