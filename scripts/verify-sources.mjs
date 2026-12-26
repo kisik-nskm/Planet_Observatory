@@ -1,12 +1,14 @@
-// 9つの提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 10の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
 // 使い方： npm run check:sources
 //
+// Cloudflare Radar は API トークンが要るため、ここでは調べない。
 // 提供元に負担をかけないため、定期実行しない。人の名前や IP アドレスは出力しない。
 
 import { randomUUID } from 'node:crypto';
 import { parseAurora } from '../src/feeds/aurora.ts';
 import { changesetUrl, parseChangesets, parseSequence } from '../src/feeds/osm.ts';
 import { parseQuakes } from '../src/feeds/quake.ts';
+import { papersUrl, parsePapers, uniquePapers } from '../src/feeds/papers.ts';
 import { FAR, RADIO_QUERY, parseRadio } from '../src/feeds/radio.ts';
 import { parseCsv, satelliteItem } from '../src/feeds/satellite.ts';
 import { sondeItem } from '../src/feeds/sonde.ts';
@@ -139,7 +141,14 @@ async function orcasound() {
   return { 地点: items.length, '24時間の報告': items.reduce((sum, { mic }) => sum + mic.total, 0), 読めた音: sound };
 }
 
-const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, gdelt, wikimedia, osm };
+async function crossref() {
+  const papers = uniquePapers(parsePapers(await json(papersUrl(Date.now()))));
+  const known = papers.filter(({ countries }) => countries.length > 0);
+  check(known.length > 0, '国の分かる論文を読めない');
+  return { 論文: papers.length, 国の分かる論文: known.length, 国の数: new Set(known.flatMap(({ countries }) => countries)).size, 新しさ: minutesAgo(papers.map(({ at }) => at)) };
+}
+
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, gdelt, wikimedia, osm, crossref };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];

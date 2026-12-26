@@ -25,6 +25,11 @@ export function stamp(at: number, now: number, future = false): string {
   return `${sameDay ? '' : `${dayFormat.format(at)} `}${clock(at)}（${elapsed(at, now, future)}）`;
 }
 
+/** 例：「21:13」。日本時間で今日と日付が違うときは「12/24 21:13」。 */
+export const moment = (at: number, now: number): string => `${dayFormat.format(at) === dayFormat.format(now) ? '' : `${dayFormat.format(at)} `}${clock(at)}`;
+/** 例：「12/24 23:50〜12/25 0:10」 */
+export const span = (from: number, to: number, now: number): string => `${moment(from, now)}〜${dayFormat.format(from) === dayFormat.format(to) ? clock(to) : moment(to, now)}`;
+
 /** 太陽が真上にある地点（度）。NOAA の略算式。 */
 export function subsolarPoint(at: number): { lat: number; lon: number } {
   const rad = Math.PI / 180;

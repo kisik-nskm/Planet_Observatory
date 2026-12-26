@@ -124,7 +124,7 @@ button[aria-disabled='true'] { opacity: 0.5; cursor: default; }
 .edge { font-size: 0.86rem; color: var(--dim); }
 .time-label { min-width: 8.5em; text-align: right; font-variant-numeric: tabular-nums; }
 
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 8px; position: sticky; top: 0; background: #12222a; z-index: 1; }
+.tabs { display: flex; flex-wrap: wrap; gap: 0 4px; border-bottom: 1px solid var(--line); margin-bottom: 8px; position: sticky; top: 0; background: #12222a; z-index: 1; }
 .tabs button { flex: 1 1 auto; white-space: nowrap; background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 0.4rem 0.15rem; font-size: 0.86rem; color: var(--dim); line-height: 1.3; }
 .tabs button[aria-selected='true'] { color: var(--text); border-color: var(--accent); font-weight: 700; }
 #list h3 { font-size: 0.9rem; margin: 14px 0 4px; display: flex; justify-content: space-between; align-items: baseline; }
@@ -263,3 +263,5 @@ thead th { color: var(--dim); }
   button { min-height: 40px; }
   .row, .tabs button { min-height: 44px; }
 }
+.dot.triangle { border-radius: 0; background: var(--dot); clip-path: polygon(50% 4%, 100% 92%, 0 92%); }
+.dot.plus { border-radius: 0; background: var(--dot); clip-path: polygon(32% 0, 68% 0, 68% 32%, 100% 32%, 100% 68%, 68% 68%, 68% 100%, 32% 100%, 32% 68%, 0 68%, 0 32%, 32% 32%); }
