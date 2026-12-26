@@ -7,13 +7,13 @@
 
 | 観測モード | レイヤー |
 |---|---|
-| 自然科学編（Earth Observatory） | 気象観測用風船、地震、オーロラ予測、太陽風・地磁気・フレア、人工衛星とデブリ、微弱な短波の電波、シャチの声、火災など地表の強い熱 |
+| 自然科学編（Earth Observatory） | 気象観測用風船、地震、オーロラ予測、太陽風・地磁気・フレア、人工衛星とデブリ、微弱な短波の電波、シャチの声、漂流ブイ、火災など地表の強い熱 |
 | 社会科学編（Humanity Observatory） | 世界の報道、Wikipedia の編集、OpenStreetMap の編集、Crossref の新着論文、Cloudflare 経由の通信、インターネット通信量の急減 |
 
 ## しくみ
 
 - Cloudflare Workers の静的アセット配信で、ファイルを配信します。データベースは使いません。
-- データは、閲覧者のブラウザーが提供元から直接取得します。Cloudflare Radar は API トークンが要るため、Worker のプログラム（`worker/index.ts`）が代わりに取得し、画面に出す項目だけを渡します。NASA FIRMS はブラウザーから直接読めないため、同じプログラムがファイルを代わりに取得し、中身を変えずに渡します。同じ値は、通信の割合で20分、通信量の急減で5分の間、取得し直しません。
+- データは、閲覧者のブラウザーが提供元から直接取得します。Cloudflare Radar は API トークンが要るため、漂流ブイと NASA FIRMS は提供元がブラウザーからの直接の取得を許可していないため、Worker のプログラム（`worker/index.ts`）が代わりに取得します。同じ値は、通信の割合と漂流ブイで20分、通信量の急減で5分の間、取得し直しません。漂流ブイと NASA FIRMS の表は、無料プランの処理時間（1回10ミリ秒）に収めるため、Worker では中身を読まずに渡し、ブラウザーが読み取ります。
 - 表示中の観測モードで ON になっているレイヤーだけを取得し、画面を隠すと20秒後に止めます。
 - 受信した記録は、最大60分（地震は2時間）をメモリーに持ちます。画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元の規約に合わせて取得を減らすため、ブラウザーの Cache API に残します。設定や閲覧の記録は保存しません。
 - 失敗したときは、間隔を延ばしながら取得し直します（5秒から最大10分。429 と 503 では `Retry-After` に従います）。CelesTrak だけは自動で取得し直さず、次の更新まで（500 と 503 では15分）、画面の「再試行」も受け付けません。
@@ -23,18 +23,18 @@
 | 場所 | 内容 |
 |---|---|
 | `src/feeds/` | レイヤーごとの取得と読み取り |
-| `worker/index.ts` | Cloudflare Radar と NASA FIRMS からの取得。`/api/radar/traffic`、`/api/radar/drops`、`/api/firms/noaa20`、`/api/firms/noaa21` だけに答える |
+| `worker/index.ts` | Cloudflare Radar、NOAA の漂流ブイ、NASA FIRMS の取得。`/api/radar/traffic`、`/api/radar/drops`、`/api/buoys`、`/api/buoys/{ブイの番号}`、`/api/firms/noaa20`、`/api/firms/noaa21` だけに答える |
 | `src/fires.ts`、`src/fires.worker.ts` | NASA FIRMS のファイルの読み取りと、緯度経度1度ごとの集計。画面とは別のスレッドで動かす |
 | `src/task.ts`、`src/hub.ts` | 取得の間隔、再試行、開始と停止 |
 | `src/orbits.ts`、`src/orbit.ts` | CelesTrak の規約に合わせた取得と保存、軌道の計算 |
 | `src/sound.ts` | 水中マイクの音の再生 |
 | `src/app.ts`、`src/comments.ts`、`src/hint.ts`、`src/chart.ts` | 画面の部品、吹き出し、説明のバルーン、グラフ |
-| `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts` | 地球儀、点、太陽と星、電波の弧、太陽風の流れ、オーロラの明るさの変化、拡大縮小 |
+| `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/trails.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts` | 地球儀、点、太陽と星、電波の弧、漂流ブイの通った線、太陽風の流れ、オーロラの明るさの変化、拡大縮小 |
 | `public/_headers` | 接続できる提供元の一覧（Content-Security-Policy） |
 
 ## データの出典
 
-Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref は 2026-12-25）に、ブラウザーからの取得（CORS）と読み取りが成功しました。Cloudflare Radar は 2026-12-25 に、NASA FIRMS は 2026-12-26 に、Worker を通した取得と読み取りが成功しました。
+Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref は 2026-12-25）に、ブラウザーからの取得（CORS）と読み取りが成功しました。Cloudflare Radar は、2026-12-25 に Worker を通した取得と読み取りが成功しました。漂流ブイと NASA FIRMS は、2026-12-26 に手元で動かした Worker を通して成功しました。
 
 | レイヤー | 取得先 | 更新 | 利用条件 | 守ること |
 |---|---|---|---|---|
@@ -45,6 +45,7 @@ Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref
 | 人工衛星とデブリ | [CelesTrak](https://celestrak.org/) `gp.php?GROUP=…&FORMAT=csv` | 2時間 | [出典を示して利用](https://celestrak.org/usage-policy.php) | 同じデータは、更新1回につき1回だけ取得する。200以外の応答では止める。続けると IP アドレスが遮断される |
 | 微弱な短波の電波 | [WSPR Live](https://wspr.live/) `db1.wspr.live` の `wspr.rx` 表 | 10分 | [非商用で、結果を誰でも無料で見られること](https://wspr.live/) | 1分に20回まで。時刻と周波数で範囲を絞る |
 | シャチの声 | [Orcasound](https://www.orcasound.net/) `live.orcasound.net/api/json` の `feeds`（1回）と `detections`、音は Amazon S3 の `audio-orcasound-net` | 10分。音は再生中だけ | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)（非商用） | 必要な列だけを求める |
+| 漂流ブイ | [NOAA OSMC](https://osmc.noaa.gov/erddap/info/OSMC_flattened/index.html) `osmc.noaa.gov/erddap/tabledap/OSMC_flattened`（`platform_type` が `DRIFTING BUOYS` と `DRIFTING BUOYS (GENERIC)` のもの、過去3日間。選んだブイは30日間） | 30分 | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | [同時に問い合わせるのは1つだけ](https://osmc.noaa.gov/erddap/tabledap/documentation.html) |
 | 火災など地表の強い熱 | [NASA FIRMS](https://firms.modaps.eosdis.nasa.gov/active_fire/) `J1_VIIRS_C2_Global_24h.csv`、`J2_VIIRS_C2_Global_24h.csv`（NOAA-20 と NOAA-21、直近24時間） | 30分 | [広く開いて共有するデータ](https://nrt3.modaps.eosdis.nasa.gov/archive/FIRMS/README.pdf) | 出典を示し、[免責事項](https://www.earthdata.nasa.gov/data/projects/lance/disclaimer)を写すかリンクする |
 | 世界の報道 | [GDELT](https://www.gdeltproject.org/) `lastupdate.txt` に載る `.gkg.csv.zip` | 15分 | [出典を示せば自由に利用可](https://www.gdeltproject.org/about.html) | 同じファイルを取得し直さない |
 | Wikipedia の編集 | [Wikimedia EventStreams](https://wikitech.wikimedia.org/wiki/EventStreams) `recentchange`、MediaWiki API `prop=coordinates` | 続けて受信 | CC BY-SA 4.0 | [座標の照会は並列にしない](https://www.mediawiki.org/wiki/API:Etiquette)。2秒以上空け、1回に50記事まで |
@@ -56,6 +57,8 @@ Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref
 `planet.openstreetmap.org` のファイルは、[OpenStreetMap が Amazon S3 に置く保存先](https://registry.opendata.aws/osm/)へ転送されます。転送先が変わると `_headers` の `connect-src` の変更が要ります。
 
 編集した人の名前、アカウントの番号、IP アドレス、風船の受信地点と受信者、電波を送受信した人のコールサイン、シャチの声を報告した人の文章と IP アドレス、論文の著者の名前と識別子は、読み取りも表示もしません。電波の地点は、提供元のデータベースの中で約2度×1度の升目にまとめ、升目の中心だけを受け取ります。
+
+漂流ブイは、3日間の移動が1km未満のもの（陸の上や、固定の観測局を含む）と、毎秒3mを超える動きのあるもの（船で運ばれているか、位置の誤り）を点にせず、台数だけを出します。水温が -2〜35℃ の外の値は「値なし」にします。
 
 論文の国は、著者の所属先の文字が英語の国名で終わるときだけ読み取ります。大学の名前からは推測しません。米国の Georgia、New Jersey、New Mexico は、同じ名前の国と取り違えないように除きます。
 
@@ -73,7 +76,7 @@ npm run dev             # 開発用サーバー。ファイルを変えるたび
 npm test                # 模擬の応答だけを使う。提供元には接続しない
 npm run build           # 型検査をして dist/ に書き出す
 node scripts/make-capitals.mjs   # 首都の位置の src/assets/capitals.json を作り直す（ふだんは使わない）
-npm run check:sources   # 11の提供元に接続し、読み取れるかを調べる（定期実行しない）
+npm run check:sources   # 12の提供元に接続し、読み取れるかを調べる（定期実行しない）
 ```
 
 配備は、PR を `main` に merge した後、手元の Wrangler で行います。作業の前に `wrangler whoami` で、配備先のアカウントを確かめます。
@@ -89,14 +92,14 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 
 ## 無料プランの使用量
 
-[静的アセットの配信は無料で、回数の上限がありません](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。Worker のプログラムは、静的ファイルに無いアドレスでだけ動きます。Workers Free で動かせるのは、1日に10万回までです。社会科学編を1時間開くと、Cloudflare Radar の2つのレイヤーの更新で8回動きます（30分ごとの更新で2回、10分ごとの更新で6回）。1日に約12,500人が1時間ずつ開くと、上限に達します。自然科学編を1時間開くと、NASA FIRMS の2つのファイルの更新で4回動きます。存在しないアドレスへの要求も、1回に数えます。上限を超えると、Cloudflare Radar の2つと NASA FIRMS のレイヤーだけが更新できなくなり、ほかのレイヤーは表示できます。配信するファイルは、合わせて約4.3MB です。
+[静的アセットの配信は無料で、回数の上限がありません](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。Worker のプログラムは、静的ファイルに無いアドレスでだけ動きます。Workers Free で動かせるのは、1日に10万回までです。社会科学編を1時間開くと、Cloudflare Radar の2つのレイヤーの更新で8回動きます（30分ごとの更新で2回、10分ごとの更新で6回）。自然科学編を1時間開くと、漂流ブイの更新で2回動き、漂流ブイを1台選ぶたびに1回加わります。火災など地表の強い熱の2つのファイルの更新で、さらに4回動きます。社会科学編だけなら、1日に約12,500人が1時間ずつ開くと上限に達します。存在しないアドレスへの要求も、1回に数えます。上限を超えると、この4つのレイヤーだけが更新できなくなり、ほかのレイヤーは表示できます。配信するファイルは、合わせて約4.3MB です。
 
 閲覧者1人の通信量の目安は次のとおりです（2026-12-24 の計測）。
 
 | 内容 | 通信量 |
 |---|---|
 | 開いたとき | 約2.4MB |
-| 自然科学編 | 1時間に約6MB（火災など地表の強い熱の約3MBを含む。約3MBは、ファイルを gzip で圧縮した大きさからの見込み）。スペースデブリを ON にすると、2時間に約0.2MB を加える。シャチの声の音は、再生している間だけ1時間に約64MB。風船を1機選んでいる間は、1時間に約3.5MB を加える |
+| 自然科学編 | 1時間に約6.4MB（漂流ブイの約0.4MB と、火災など地表の強い熱の約3MB を含む。約3MB は、ファイルを gzip で圧縮した大きさからの見込み）。スペースデブリを ON にすると、2時間に約0.2MB を加える。シャチの声の音は、再生している間だけ1時間に約64MB。風船を1機選んでいる間は、1時間に約3.5MB を加える |
 | 世界の報道 | 1時間に約17〜23MB |
 | Wikipedia の編集 | 1時間に約270MB。Wikimedia の配信には全プロジェクトの変更が入り、圧縮されない。スマートフォンの幅で開いたときは、OFF から始まる |
 | OpenStreetMap の編集 | 1時間に約0.5MB |
@@ -114,6 +117,6 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 
 取得先と条件は [Issue #1](https://github.com/kisik-nskm/Planet_Observatory/issues/1) の「5. 今後の追加データレイヤー候補」にあります。
 
-- 自然科学編：[自然放射線](https://github.com/kisik-nskm/Planet_Observatory/issues/11)、[深海の音](https://github.com/kisik-nskm/Planet_Observatory/issues/12)、[深海の映像](https://github.com/kisik-nskm/Planet_Observatory/issues/14)、[漂流ブイ](https://github.com/kisik-nskm/Planet_Observatory/issues/15)、[雷](https://github.com/kisik-nskm/Planet_Observatory/issues/16)、[衛星の電波](https://github.com/kisik-nskm/Planet_Observatory/issues/18)、[宇宙線](https://github.com/kisik-nskm/Planet_Observatory/issues/19)、[雲の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/21)
+- 自然科学編：[自然放射線](https://github.com/kisik-nskm/Planet_Observatory/issues/11)、[深海の音](https://github.com/kisik-nskm/Planet_Observatory/issues/12)、[深海の映像](https://github.com/kisik-nskm/Planet_Observatory/issues/14)、[雷](https://github.com/kisik-nskm/Planet_Observatory/issues/16)、[衛星の電波](https://github.com/kisik-nskm/Planet_Observatory/issues/18)、[宇宙線](https://github.com/kisik-nskm/Planet_Observatory/issues/19)、[雲の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/21)
 - 社会科学編：[インターネットの経路](https://github.com/kisik-nskm/Planet_Observatory/issues/24)、[電力需要](https://github.com/kisik-nskm/Planet_Observatory/issues/25)、[英国の電力の周波数](https://github.com/kisik-nskm/Planet_Observatory/issues/26)、[フィンランドの道路維持管理](https://github.com/kisik-nskm/Planet_Observatory/issues/27)、[フィンランドの船舶と鉄道](https://github.com/kisik-nskm/Planet_Observatory/issues/28)、[ダブリンの騒音と空気質](https://github.com/kisik-nskm/Planet_Observatory/issues/29)、[メルボルンの歩行者](https://github.com/kisik-nskm/Planet_Observatory/issues/30)、[パリのレンタサイクル](https://github.com/kisik-nskm/Planet_Observatory/issues/31)
 - 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)、[見出しの日本語表示](https://github.com/kisik-nskm/Planet_Observatory/issues/4)、[月ごとの地表の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/5)

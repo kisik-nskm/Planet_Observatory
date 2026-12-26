@@ -2,7 +2,7 @@ import type { Feed } from './feeds/feed.ts';
 import { LAYERS, type LayerId, type LayerState, type Mode } from './model.ts';
 
 /** 画面を作り直す間隔（ミリ秒）。受信のたびに作り直さないようにする。 */
-const PACE: Record<LayerId, number> = { sonde: 1000, quake: 0, aurora: 0, space: 0, satellite: 0, radio: 0, orca: 0, fire: 0, news: 0, wiki: 3000, osm: 0, paper: 0, traffic: 0, drop: 0 };
+const PACE: Record<LayerId, number> = { sonde: 1000, quake: 0, aurora: 0, space: 0, satellite: 0, radio: 0, orca: 0, buoy: 0, fire: 0, news: 0, wiki: 3000, osm: 0, paper: 0, traffic: 0, drop: 0 };
 /** 画面を隠してから取得を止めるまでの時間。少しだけ隠したときに、つなぎ直さないようにする。 */
 const HIDE_WAIT = 20_000;
 /** 「更新が遅れています」と「LIVE」を見直す間隔 */

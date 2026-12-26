@@ -1,4 +1,4 @@
-// 11の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 12の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
 // 使い方： npm run check:sources
 //
 // Cloudflare Radar は API トークンが要るため、ここでは調べない。
@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { parseAurora } from '../src/feeds/aurora.ts';
+import { buoySet, parseFixes } from '../src/feeds/buoy.ts';
 import { changesetUrl, parseChangesets, parseSequence } from '../src/feeds/osm.ts';
 import { parseQuakes } from '../src/feeds/quake.ts';
 import { papersUrl, parsePapers, uniquePapers } from '../src/feeds/papers.ts';
@@ -21,18 +22,18 @@ import { MqttConnection } from '../src/mqtt.ts';
 import { locate } from '../src/orbit.ts';
 import { extractAac, latestUrl, pieceUrl } from '../src/sound.ts';
 import { gunzip, unzipSingle } from '../src/unpack.ts';
-import worker from '../worker/index.ts';
+import worker, { BUOY_URLS } from '../worker/index.ts';
 
 const HEADERS = { 'User-Agent': 'source-check/1.0', Origin: 'https://app.example.workers.dev' }; // 架空の配信元
 const LISTEN = 15_000;
 
 const received = [];
-async function get(url) {
+async function get(url, direct = true) {
   const response = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(60_000) });
   const body = await response.arrayBuffer();
   received.push(`${response.status} ${body.byteLength.toLocaleString('ja-JP')}バイト ${new URL(response.url).host}`);
   if (!response.ok) throw new Error(`${response.status} ${url}`);
-  if (!['*', HEADERS.Origin].includes(response.headers.get('access-control-allow-origin'))) throw new Error(`ブラウザーから読めない（CORS）： ${url}`);
+  if (direct && !['*', HEADERS.Origin].includes(response.headers.get('access-control-allow-origin'))) throw new Error(`ブラウザーから読めない（CORS）： ${url}`);
   return body;
 }
 const text = async (url) => new TextDecoder().decode(await get(url));
@@ -143,6 +144,15 @@ async function orcasound() {
   return { 地点: items.length, '24時間の報告': items.reduce((sum, { mic }) => sum + mic.total, 0), 読めた音: sound };
 }
 
+/** 画面では Worker が代わりに取得するので、CORS は調べない。提供元の案内に合わせて、1つずつ問い合わせる。 */
+async function osmc() {
+  const fixes = [];
+  for (const url of BUOY_URLS) fixes.push(...parseFixes(new TextDecoder().decode(await get(url, false))));
+  const { items, tally } = buoySet(fixes, Date.now());
+  check(items.length > 0, '漂流ブイを読めない');
+  return { ブイ: items.length, 水温あり: items.filter(({ title }) => title.endsWith('℃')).length, 点にしていないブイ: tally.rows.map(([, count]) => count).join('と'), 新しさ: minutesAgo(items.map(({ at }) => at)) };
+}
+
 async function crossref() {
   const papers = uniquePapers(parsePapers(await json(papersUrl(Date.now()))));
   const known = papers.filter(({ countries }) => countries.length > 0);
@@ -164,7 +174,7 @@ async function firms() {
   return { 場所: cells.length, 検出: cells.reduce((sum, { count }) => sum + count, 0), 新しさ: minutesAgo(cells.map(({ last }) => last)) };
 }
 
-const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, gdelt, wikimedia, osm, crossref, firms };
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];

@@ -40,7 +40,7 @@ function run(files: string[], from: number, signal: AbortSignal): Promise<Cell[]
 export const fireSource = (country: (lat: number, lon: number) => string | null): Source => ({
   interval: 30 * 60_000,
   load: async (signal) => {
-    const files = await Promise.all(['noaa20', 'noaa21'].map(async (name) => (await request(`/api/firms/${name}`, signal, 60_000)).text()));
+    const files = await Promise.all(['noaa20', 'noaa21'].map(async (name) => (await request(new URL(`/api/firms/${name}`, location.href).href, signal, 60_000)).text()));
     const now = Date.now();
     return fireSet(await run(files, now - DAY, signal), country, now);
   },

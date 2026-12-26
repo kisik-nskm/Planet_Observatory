@@ -108,6 +108,7 @@ button[aria-disabled='true'] { opacity: 0.5; cursor: default; }
 .dot { width: 11px; height: 11px; border-radius: 50%; background: radial-gradient(circle at 35% 32%, #fff, var(--dot) 48%, color-mix(in srgb, var(--dot) 70%, #000)); flex: none; }
 .dot.ring { background: var(--shares, var(--dot)); mask: radial-gradient(closest-side, transparent 46%, #000 52%); }
 .dot.diamond { border-radius: 2px; rotate: 45deg; scale: 0.8; }
+.dot.drift { border-radius: 1px; background: var(--dot); rotate: 45deg; scale: 0.62; }
 .dot.target { outline: 1px solid var(--dot); outline-offset: 2px; scale: 0.72; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 0.86rem; }
 .scale i { flex: 1; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #14463c, #2fae78, #c7ff9e); }

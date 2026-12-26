@@ -8,12 +8,13 @@ import { feature, mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import dayUrl from './assets/earth-day.jpg';
 import nightUrl from './assets/earth-night.jpg';
-import { SONDE_EXAGGERATION, layerInfo, type Aurora, type Item } from './model.ts';
+import { SONDE_EXAGGERATION, layerInfo, type Aurora, type Item, type Spot } from './model.ts';
 import { Arcs } from './arcs.ts';
 import { auroraPulse } from './pulse.ts';
 import { Wind } from './flow.ts';
 import { locate, shown, squash } from './orbit.ts';
 import { Lights, type Light } from './points.ts';
+import { Trails } from './trails.ts';
 import { Sky } from './sky.ts';
 import { subsolarPoint } from './time.ts';
 import { FAR, NEAR, approach, limitOf, zoomed, type Zoom } from './zoom.ts';
@@ -149,6 +150,10 @@ export class GlobeView {
   readonly #lights = new Lights(this.#still);
   readonly #sats = new Lights(true);
   readonly #arcs = new Arcs(this.#still);
+  readonly #trails = new Trails(0.7);
+  readonly #month = new Trails(0.9);
+  #trailed: Item[] = [];
+  #monthOf: Spot[] = [];
   readonly #wind = new Wind(this.#sky.direction, this.#still);
   readonly #orbit = new Line(new BufferGeometry(), new LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55 }));
   #flying: Item[] = [];
@@ -206,7 +211,7 @@ export class GlobeView {
       });
 
     this.#orbit.visible = false;
-    this.#globe.scene().add(this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#sats.object, this.#lights.object);
+    this.#globe.scene().add(this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#trails.object, this.#month.object, this.#sats.object, this.#lights.object);
     this.#animate();
     this.#listen(onPick);
     const controls = this.#globe.controls();
@@ -467,6 +472,7 @@ export class GlobeView {
     if (flying.length === 0) this.#sats.set([]);
     else if (!changed) this.#sats.set(flying.map((item) => this.#spot(item)).filter(({ radius }) => radius > 0));
     this.#arcs.set(this.#placed.filter((item) => item.path), selected?.layer === 'radio' ? selected.id : null);
+    this.#drawTrails();
     this.#drawOrbit();
     this.#draw();
   }
@@ -520,6 +526,25 @@ export class GlobeView {
       const { __globeObjType: type, __data: mark } = object as typeof object & { __globeObjType?: string; __data?: unknown };
       if (type === 'ring') object.visible = shown.has(mark);
     });
+  }
+
+  #places(trail: Spot[]): { x: number; y: number; z: number }[] {
+    return trail.map(({ lat, lon }) => this.#globe.getCoords(lat, lon, 0.004));
+  }
+
+  /** 漂流ブイが3日間に通った位置。ブイが変わったときだけ作り直す。 */
+  #drawTrails(): void {
+    const trailed = this.#placed.filter((item) => item.trail);
+    if (trailed.length === this.#trailed.length && trailed.every((item, at) => item === this.#trailed[at])) return;
+    this.#trailed = trailed;
+    this.#trails.set(trailed.map((item) => ({ color: item.color, places: this.#places(item.trail!) })));
+  }
+
+  /** 選んだ漂流ブイの、30日間の動き。 */
+  setMonth(trail: Spot[]): void {
+    if (trail === this.#monthOf) return;
+    this.#monthOf = trail;
+    this.#month.set([{ color: '#ffffff', places: this.#places(trail) }]);
   }
 
   /** 選んだ風船の軌跡。 */
