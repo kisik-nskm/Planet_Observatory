@@ -32,6 +32,21 @@ test('request は 200番台以外を HttpError にし、Retry-After を渡す', 
   await assert.rejects(request('https://example.org/', new AbortController().signal), (error: HttpError) => error.status === 429 && error.retryAfter === 30_000);
 });
 
+test('/ から始まるアドレスでも、429 を HttpError にし、Retry-After より早く再試行しない', async () => {
+  mock.method(Math, 'random', () => 0);
+  const fetched = mock.method(globalThis, 'fetch', async () => new Response('', { status: 429, headers: { 'Retry-After': '300' } }));
+  const task = new Task(async (signal) => { await request('/api/radar/traffic', signal); return 60_000; }, () => {});
+  task.start();
+  await advance(0);
+  assert.ok(task.error instanceof HttpError);
+  assert.equal(task.error.message, '/api/radar/traffic が 429 を返しました');
+  assert.equal(task.error.retryAfter, 300_000);
+  await advance(299_999);
+  assert.equal(fetched.mock.callCount(), 1);
+  await advance(1);
+  assert.equal(fetched.mock.callCount(), 2);
+});
+
 test('成功すると、返した間隔で繰り返す', async () => {
   let runs = 0;
   const task = new Task(async () => { runs += 1; return 60_000; }, () => {});

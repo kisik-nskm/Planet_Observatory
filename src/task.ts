@@ -4,7 +4,8 @@ export class HttpError extends Error {
   readonly retryAfter: number | null;
 
   constructor(url: string, status: number, retryAfter: number | null) {
-    super(`${new URL(url).host} が ${status} を返しました`);
+    // / から始まるアドレスは new URL で読めないので、そのまま出す。
+    super(`${URL.canParse(url) ? new URL(url).host : url} が ${status} を返しました`);
     this.status = status;
     this.retryAfter = retryAfter;
   }
