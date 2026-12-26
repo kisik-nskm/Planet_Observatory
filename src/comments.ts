@@ -3,6 +3,9 @@ import { layerInfo, type Comment, type Item, type LayerId } from './model.ts';
 import { TONES, toneText } from './news.ts';
 
 export interface Bounds { left: number; top: number; right: number; bottom: number }
+/** 報道の見出しの訳。ready は、訳を待たずに吹き出しに出してよいか。 */
+export interface Translations { ready: (title: string) => boolean; get: (title: string) => string | undefined }
+
 interface Bubble {
   item: Item;
   element: HTMLElement;
@@ -26,6 +29,8 @@ const RISE = 46;
 const SUN_ROOM = 34;
 /** 同じ内容をもう一度出すまでに空ける時間 */
 const REST = 60_000;
+/** 見出しの訳ができたかを、次に確かめるまでの時間 */
+const GLANCE = 100;
 /** 1回に試す候補の数 */
 const TRIES = 14;
 
@@ -46,17 +51,21 @@ export class Comments {
   readonly #globe: GlobeView;
   readonly #bounds: () => Bounds;
   readonly #onPick: (item: Item) => void;
+  readonly #translations: Translations;
   /** 点ごと、内容ごとに、最後に出した時刻 */
   readonly #shownAt = new Map<string, number>();
   readonly #bubbles: Bubble[] = [];
   #items: Item[] = [];
+  /** 見出しの訳を待っている吹き出し */
+  #held: { item: Item; comment: Comment } | null = null;
   #next = 0;
   #frame = 0;
 
-  constructor(stage: HTMLElement, globe: GlobeView, bounds: () => Bounds, onPick: (item: Item) => void) {
+  constructor(stage: HTMLElement, globe: GlobeView, bounds: () => Bounds, onPick: (item: Item) => void, translations: Translations) {
     this.#globe = globe;
     this.#bounds = bounds;
     this.#onPick = onPick;
+    this.#translations = translations;
     this.#layer.className = 'comments';
     this.#layer.setAttribute('aria-hidden', 'true');
     stage.after(this.#layer);
@@ -103,6 +112,7 @@ export class Comments {
     this.#next = now + INTERVAL;
     const room = (bounds.right - bounds.left) * (bounds.bottom - bounds.top);
     if (this.#bubbles.length < Math.min(Math.max(Math.floor(room / 75_000), 2), 7)) this.#add(now, bounds);
+    if (this.#held) this.#next = now + GLANCE;
   };
 
   #rise(bubble: Bubble, now: number): number {
@@ -134,6 +144,9 @@ export class Comments {
   /** 吹き出しが少ないレイヤーから順に見て（同じ数ならランダム）、出せるものを1つ出す。 */
   #add(now: number, bounds: Bounds): void {
     const shown = (layer: LayerId): number => this.#bubbles.filter((bubble) => bubble.item.layer === layer).length;
+    const held = this.#held;
+    this.#held = null;
+    if (held && this.#addFrom(held.item.layer, now, bounds, held)) return;
     const layers = shuffle([...new Set(this.#items.map((item) => item.layer))]).sort((a, b) => shown(a) - shown(b));
     for (const layer of layers) if (this.#addFrom(layer, now, bounds)) return;
   }
@@ -141,15 +154,17 @@ export class Comments {
   /**
    * 見えている点からランダムに1つ選ぶ。記事の多い都市に偏らないように、先に点を選び、次に点の中の記事を選ぶ。
    * まだ出していない点を優先し、同じ内容は REST の間は出さない。
+   * 見出しの訳がまだ無いときは #held に残し、次の回にもう一度試す。
    */
-  #addFrom(layer: LayerId, now: number, bounds: Bounds): boolean {
+  #addFrom(layer: LayerId, now: number, bounds: Bounds, held?: { item: Item; comment: Comment }): boolean {
     const shownAt = (key: string): number => this.#shownAt.get(key) ?? -Infinity;
     const rested = (key: string): boolean => now - shownAt(key) > REST;
     const name = (item: Item): string => `${item.layer}:${item.id}`;
     const content = (item: Item, comment: Comment): string => `${item.layer}:${comment.id ?? `${item.id}:${comment.text}`}`;
     const candidates = shuffle(this.#items.filter((item) => item.layer === layer && !this.#bubbles.some((bubble) => name(bubble.item) === name(item))
       && item.comments!.some((comment) => rested(content(item, comment)))))
-      .sort((a, b) => Number(shownAt(name(a)) > 0) - Number(shownAt(name(b)) > 0));
+      .sort((a, b) => Number(shownAt(name(a)) > 0) - Number(shownAt(name(b)) > 0))
+      .filter((item) => !held || name(item) === name(held.item));
     const sun = this.#globe.sunPoint();
     let tries = 0;
     for (const item of candidates) {
@@ -158,7 +173,8 @@ export class Comments {
       if (!point || ![false, true].some((flip) => this.#inside({ item, ...point, flip, width: 120, height: 40 } as Bubble, bounds))) continue;
       tries += 1;
       if (tries > TRIES) return false;
-      const [comment] = shuffle(item.comments!.filter((each) => rested(content(item, each))));
+      const rest = shuffle(item.comments!.filter((each) => rested(content(item, each))));
+      const comment = rest.find((each) => each.text === held?.comment.text) ?? rest[0];
       const element = this.#build(item, comment);
       const body = element.querySelector('button')!;
       const bubble: Bubble = { item, element, born: now, leaving: now + LIFE, width: body.offsetWidth, height: body.offsetHeight, flip: false, ...point };
@@ -169,6 +185,11 @@ export class Comments {
         const taken = this.#box(other);
         return box.right + 8 < taken.left || box.left - 8 > taken.right || box.bottom + 4 < taken.top || box.top - 4 > taken.bottom;
       });
+      if (free && layer === 'news' && !this.#translations.ready(comment.text)) {
+        element.remove();
+        this.#held = { item, comment };
+        return true;
+      }
       if (free) {
         element.classList.toggle('flip', bubble.flip);
         this.#shownAt.set(name(item), now);
@@ -201,13 +222,15 @@ export class Comments {
         return part;
       })), make('small', 'counts', toneText(comment.counts)));
     }
-    const text = make('span', '', comment.text);
+    const translated = item.layer === 'news' ? this.#translations.get(comment.text) : undefined;
+    const text = make('span', '', translated ?? comment.text);
     if (comment.tone) {
       const dot = make('i', 'dot');
       dot.style.setProperty('--dot', comment.tone);
       text.prepend(dot);
     }
     body.append(text);
+    if (translated !== undefined) body.append(make('small', 'machine', '機械翻訳'));
     body.addEventListener('click', () => this.#onPick(item));
     const element = make('div', 'comment', body);
     element.style.setProperty('--dot', comment.color ?? item.color);
