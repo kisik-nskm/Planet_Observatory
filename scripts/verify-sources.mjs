@@ -1,4 +1,4 @@
-// 12の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 13の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
 // 使い方： npm run check:sources
 //
 // Cloudflare Radar は API トークンが要るため、ここでは調べない。
@@ -12,6 +12,7 @@ import { parseQuakes } from '../src/feeds/quake.ts';
 import { papersUrl, parsePapers, uniquePapers } from '../src/feeds/papers.ts';
 import { FAR, RADIO_QUERY, parseRadio } from '../src/feeds/radio.ts';
 import { parseCsv, satelliteItem } from '../src/feeds/satellite.ts';
+import { parseSignals } from '../src/feeds/signal.ts';
 import { sondeItem } from '../src/feeds/sonde.ts';
 import { SPACE_PATHS, parseSpace, xrayGrade } from '../src/feeds/space.ts';
 import { DETECTIONS_URL, FEEDS_URL, parseMics } from '../src/feeds/orca.ts';
@@ -174,7 +175,18 @@ async function firms() {
   return { 場所: cells.length, 検出: cells.reduce((sum, { count }) => sum + count, 0), 新しさ: minutesAgo(cells.map(({ last }) => last)) };
 }
 
-const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms };
+/** ブラウザーから直接は読めないため、Worker のプログラムを通して、直前の30分に終わった受信を調べる。 */
+async function satnogs() {
+  const response = await worker.fetch(new Request('https://app.example.workers.dev/api/satnogs/1'), { RADAR_TOKEN: '' });
+  const body = await response.text();
+  received.push(`${response.status} ${body.length.toLocaleString('ja-JP')}バイト（まとめた後） network.satnogs.org`);
+  check(response.ok, `${response.status} satnogs`);
+  const items = parseSignals(JSON.parse(body).receptions, () => null);
+  check(items.length > 0, '受信の記録を読めない');
+  return { 受信: items.length, 衛星の位置あり: items.filter(({ above }) => above).length, 画像あり: items.filter(({ picture }) => picture).length, 新しさ: minutesAgo(items.map(({ at }) => at)) };
+}
+
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms, satnogs };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];

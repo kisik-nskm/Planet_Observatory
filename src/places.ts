@@ -7,7 +7,7 @@ import capitals from './assets/capitals.json' with { type: 'json' };
 const names = new Intl.DisplayNames('ja', { type: 'region' });
 
 /** 地図データの番号（392 など）を、国の記号（JP など）に直してから日本語の名前にする。 */
-function nameOf(id: string | number | undefined): string | null {
+export function nameOf(id: string | number | undefined): string | null {
   if (id === undefined) return null;
   const { region } = new Intl.Locale(`und-${String(id).padStart(3, '0')}`);
   return region ? names.of(region) ?? null : null;

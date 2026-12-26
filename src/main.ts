@@ -13,6 +13,7 @@ import { dropSource, trafficSource } from './feeds/radar.ts';
 import { RadioFeed } from './feeds/radio.ts';
 import { SatelliteFeed } from './feeds/satellite.ts';
 import { SetFeed } from './feeds/sets.ts';
+import { SignalFeed } from './feeds/signal.ts';
 import { SondeFeed } from './feeds/sonde.ts';
 import { SpaceFeed } from './feeds/space.ts';
 import { WikiFeed } from './feeds/wiki.ts';
@@ -50,6 +51,7 @@ const hub = new Hub((changed) => ({
   space: new SpaceFeed(changed('space')),
   satellite: satellite = new SatelliteFeed(changed('satellite'), country),
   radio: new RadioFeed(changed('radio'), country),
+  signal: new SignalFeed(changed('signal'), country),
   orca: new OrcaFeed(changed('orca')),
   buoy: buoy = new BuoyFeed(changed('buoy')),
   fire: new SetFeed(changed('fire'), fireSource(country)),

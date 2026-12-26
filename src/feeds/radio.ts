@@ -24,7 +24,7 @@ const watts = (dbm: number): string => {
 };
 
 /** 升目の中心が海の上のときは、同じ升目の中の、ほかの場所の国を使う。 */
-const near = (lat: number, lon: number, country: (lat: number, lon: number) => string | null): string => {
+export const near = (lat: number, lon: number, country: (lat: number, lon: number) => string | null): string => {
   for (const [up, right] of [[0, 0], [0, 0.6], [0, -0.6], [0.35, 0], [-0.35, 0], [0.4, 0.9], [0.4, -0.9], [-0.4, 0.9], [-0.4, -0.9]]) {
     const name = country(lat + up, lon + right);
     if (name !== null) return name;
