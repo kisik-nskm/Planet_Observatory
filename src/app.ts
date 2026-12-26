@@ -16,6 +16,7 @@ import {
   type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Month, type Shape, type Spot,
 } from './model.ts';
 import { clock, elapsed, fullClock, monthOf, stamp } from './time.ts';
+import { Headlines } from './translate.ts';
 import { zoomOfKey, type Zoom } from './zoom.ts';
 
 type Child = Node | string | null | false;
@@ -46,8 +47,8 @@ const conic = (shares: { color: string; count: number }[]): string => {
   let turn = 0;
   return `conic-gradient(${shares.map(({ color, count }) => `${color} ${turn}% ${(turn += count / total * 100)}%`).join(', ')})`;
 };
-const external = (url: string, text: string): HTMLElement =>
-  h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text, h('span', { class: 'sr' }, '（別タブで開きます）'));
+const external = (url: string, ...text: Child[]): HTMLElement =>
+  h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, ...text, h('span', { class: 'sr' }, '（別タブで開きます）'));
 
 /** 説明のバルーンを出す「?」。文は、囲む部品の data-hint に入れる。 */
 const mark = (name: string, hint: string): HTMLElement =>
@@ -132,6 +133,8 @@ export class App {
   #bots = false;
   /** 開いている電波の記録の画像。 */
   #picture: { id: string; phase: 'loading' | 'ok' | 'error' } | null = null;
+  readonly #headlines = new Headlines((titles) => this.#translated(titles));
+  #redraw: ReturnType<typeof setTimeout> | undefined;
   /** 一覧を押している間や、一覧の上にマウスがある間は、行が動かないように一覧の更新を待たせる。 */
   #holding = false;
   /** 「出典とデータの扱い」に出す、昼の画像の月。 */
@@ -193,7 +196,9 @@ export class App {
     };
     this.#globe.onTouch = () => this.#setRotate(false);
     this.#listenZoomKeys();
-    this.#comments = new Comments(stage, this.#globe, () => this.#open(), (item) => this.select(item, false));
+    this.#comments = new Comments(stage, this.#globe, () => this.#open(), (item) => this.select(item, false), {
+      ready: (title) => this.#headlines.ready(title), get: (title) => this.#headlines.get(title),
+    });
     this.#setComments(!this.#globe.prefersStill);
     // 地球を出せる幅が無いまま位置を決めると、カメラの位置が数値でなくなり、後で広げても戻らない。
     let whole = false;
@@ -286,6 +291,7 @@ export class App {
     fill(this.#layersPanel, infos.map((info) => this.#card(info)));
     if (!keepList) fill(this.#detailPanel, this.#selected ? this.#detail(this.#selected) : this.#lists(infos));
     const shown = infos.filter((info) => this.#enabled.has(info.id));
+    this.#headlines.show(shown.some((info) => info.id === 'news') ? this.#shownTitles() : []);
     const items = shown.flatMap((info) => this.#visible(info.id));
     this.#globe.setItems(items, this.#selected);
     this.#globe.setTrack(this.#selected?.layer === 'sonde' ? this.#track(this.#selected.id) : []);
@@ -304,6 +310,55 @@ export class App {
   }
 
   // ---- 内部 ----
+
+  /** 訳は1件ずつ届くため、少しまとめて画面に出す。一覧の上にマウスがあっても、待たせずに出す。 */
+  #translated(titles: boolean): void {
+    if (titles && this.#redraw !== undefined) return;
+    clearTimeout(this.#redraw);
+    this.#redraw = setTimeout(() => {
+      this.#redraw = undefined;
+      this.render();
+    }, titles ? 300 : 0);
+  }
+
+  /** 一覧または詳細に出ている、報道の見出し。 */
+  #shownTitles(): string[] {
+    if (this.#selected) return this.#selected.layer === 'news' ? this.#selected.links.slice(0, LIST_LIMIT).map((link) => link.text) : [];
+    return this.#tab === 'news' && this.#keyword !== null ? this.#articles().slice(0, LIST_LIMIT).map((article) => article.title) : [];
+  }
+
+  /** 訳があれば、訳の下に原文を小さく出す。 */
+  #headline(title: string): Child[] {
+    const text = this.#headlines.get(title);
+    return text === undefined ? [title] : [text, h('span', { class: 'original', lang: 'en' }, title)];
+  }
+
+  #machineNote(): HTMLElement | false {
+    return this.#headlines.phase === 'on' && h('p', { class: 'about' }, '見出しは機械翻訳です。誤りを含むことがあります。');
+  }
+
+  /** 見出しの翻訳の切り替えと、その状態。 */
+  #translation(): Child[] {
+    void this.#headlines.open();
+    const { phase, download, progress } = this.#headlines;
+    if (phase === 'checking') return [];
+    if (phase === 'unsupported') return [h('p', { class: 'about' }, 'このブラウザーでは見出しを翻訳できません')];
+    return [
+      h('label', { class: 'option', 'data-on': String(phase !== 'off') },
+        h('input', {
+          type: 'checkbox', checked: phase !== 'off', 'data-focus': 'translate',
+          onchange: (event: Event) => {
+            if ((event.target as HTMLInputElement).checked) void this.#headlines.turnOn();
+            else this.#headlines.turnOff();
+          },
+        }),
+        '見出しを日本語に翻訳'),
+      phase === 'off' && download && h('p', { class: 'about' }, '初回は翻訳のデータを受信します'),
+      phase === 'loading' && download && h('p', { class: 'status' }, `翻訳のデータを受信しています ${Math.floor(progress * 100)}%`),
+      phase === 'error' && h('p', { class: 'status bad' }, h('b', {}, '翻訳できませんでした'),
+        h('button', { type: 'button', 'data-focus': 'translate-retry', onclick: () => void this.#headlines.turnOn() }, '再試行')),
+    ];
+  }
 
   #layersOfMode(): LayerInfo[] {
     return LAYERS.filter((layer) => layer.mode === this.#mode);
@@ -577,6 +632,7 @@ export class App {
       on && this.#legend(info.id),
       on && info.id === 'news' && this.#keyword !== null && h('p', { class: 'status' }, h('span', {}, `「${this.#keyword}」だけを表示`),
         h('button', { type: 'button', 'data-focus': 'keyword-all', onclick: () => this.#setKeyword(null) }, 'すべて表示')),
+      ...on && info.id === 'news' ? this.#translation() : [],
       on && info.id === 'wiki' && h('label', { class: 'option' },
         h('input', {
           type: 'checkbox', checked: this.#bots, 'data-focus': 'bots',
@@ -729,9 +785,10 @@ export class App {
       h('h3', {}, this.#keyword === OTHER ? 'そのほかの報道' : `「${this.#keyword}」についての報道`,
         h('small', {}, articles.length > LIST_LIMIT ? `${articles.length}件のうち${LIST_LIMIT}件` : `${articles.length}件`)),
       h('div', { class: 'keyword' }, ...tones(articles)),
+      ...[this.#machineNote()].filter((note) => note !== false),
       h('ul', { class: 'rows' }, ...articles.slice(0, LIST_LIMIT).map((article) => h('li', {},
         h('a', { class: 'row headline', href: article.url, target: '_blank', rel: 'noopener noreferrer' }, dot(TONES[toneIndex(article.tone)].color),
-          h('span', { class: 'row-title' }, article.title),
+          h('span', { class: 'row-title' }, ...this.#headline(article.title)),
           h('span', { class: 'row-sub' }, [article.place ?? '場所は不明', TONES[toneIndex(article.tone)].name, siteName(article.url)].join('　')),
           h('span', { class: 'sr' }, '（別タブで開きます）'))))),
     ];
@@ -766,8 +823,9 @@ export class App {
         item.layer === 'buoy' && this.#month()?.phase === 'error' && h('p', { class: 'status bad', role: 'status' }, '30日間の動きを取得できませんでした'),
         ...item.mic ? this.#hearing(item) : [],
         ...item.picture === undefined ? [] : this.#spectrum(item.id, item.picture),
+        item.layer === 'news' && this.#machineNote(),
         item.links.length > 0 && h('ul', { class: 'links' }, ...item.links.slice(0, LIST_LIMIT).map((link) =>
-          h('li', {}, external(link.url, link.text), link.note !== undefined && h('small', {}, link.note))))),
+          h('li', {}, external(link.url, ...item.layer === 'news' ? this.#headline(link.text) : [link.text]), link.note !== undefined && h('small', {}, link.note))))),
     ];
   }
 
@@ -928,6 +986,7 @@ export class App {
       h('p', {}, '「漂流ブイ」は、このサイトのサーバーが NOAA OSMC から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '「火災など地表の強い熱」は、このサイトのサーバーが NASA FIRMS から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '「人工衛星からの電波の受信」は、このサイトのサーバーが SatNOGS から代わりに取得し、受信局の位置を丸め、表示に使う項目だけを選んで、お使いのブラウザーへ渡します。電波の記録の画像は、ボタンを押したときだけ Wasabi のサーバーから届くため、お使いの IP アドレスは Wasabi にも伝わります。'),
+      h('p', {}, '「世界の報道」の見出しの翻訳は、お使いの端末の中で行い、見出しを外部へ送りません。翻訳のデータは、お使いのブラウザーが受信して残します。'),
       h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元への通信を減らすため、お使いのブラウザーに残します。'),
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},

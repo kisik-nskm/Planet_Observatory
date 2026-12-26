@@ -18,6 +18,7 @@
 - 受信した記録は、最大60分（地震は2時間）をメモリーに持ちます。画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元の規約に合わせて取得を減らすため、ブラウザーの Cache API に残します。設定や閲覧の記録は保存しません。
 - 失敗したときは、間隔を延ばしながら取得し直します（5秒から最大10分。429 と 503 では `Retry-After` に従います）。CelesTrak だけは自動で取得し直さず、次の更新まで（500 と 503 では15分）、画面の「再試行」も受け付けません。
 - 人工衛星の位置は、軌道のデータから [satellite.js](https://github.com/shashwatak/satellite-js)（SGP4、MIT）で計算します。
+- 「世界の報道」の英語の見出しは、[ブラウザー内蔵の翻訳](https://developer.chrome.com/docs/ai/translator-api)で日本語にします。訳すのは、吹き出し、選んだキーワードの一覧、選んだ点の詳細に出す見出しだけです。見出しは外部へ送りません。PC の Chrome 138以降と Edge 148以降が対応し、Android の Chrome は161から対応する予定です。Safari、Firefox、iPhone では英語のまま表示します（2026-12-26 に [MDN の互換表](https://github.com/mdn/browser-compat-data)と[開発者向けの告知](https://groups.google.com/a/chromium.org/g/blink-dev/c/0h0ewrz-Kh0)で確認）。
 - シャチの声の音は、画面で押したときだけ取得し、レイヤーを OFF にするか、社会科学編へ切り替えるか、画面を隠して20秒が過ぎると止めます。
 
 | 場所 | 内容 |
@@ -28,6 +29,7 @@
 | `src/fires.ts`、`src/fires.worker.ts` | NASA FIRMS のファイルの読み取りと、緯度経度1度ごとの集計。画面とは別のスレッドで動かす |
 | `src/task.ts`、`src/hub.ts` | 取得の間隔、再試行、開始と停止 |
 | `src/orbits.ts`、`src/orbit.ts` | CelesTrak の規約に合わせた取得と保存、軌道の計算 |
+| `src/translate.ts` | 見出しの翻訳。使えるかの確認、翻訳のデータの受信、訳す順番 |
 | `src/sound.ts` | 水中マイクの音の再生 |
 | `src/app.ts`、`src/comments.ts`、`src/hint.ts`、`src/chart.ts` | 画面の部品、吹き出し、説明のバルーン、グラフ |
 | `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/trails.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts`、`src/touch.ts` | 地球儀、点、太陽と星、電波の弧、漂流ブイの通った線、太陽風の流れ、オーロラの明るさの変化、拡大縮小、触った操作の判定 |
@@ -107,7 +109,7 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 | 開いたとき | 約2.0MB（うち地表の画像が約1.0MB） |
 | 地球儀の拡大 | 新しい場所を拡大するたびに加わる。いちばん拡大したときは多くの場所で約0.1MB。「東京付近へ」の距離では多くの場所で約0.8MB、昼と夜の境にかかる陸地で最大約3MB。スマートフォンの幅では、その半分ほど |
 | 自然科学編 | 1時間に約6.4MB（漂流ブイの約0.4MB と、火災など地表の強い熱の約3MB を含む。約3MB は、ファイルを gzip で圧縮した大きさからの見込み）。スペースデブリを ON にすると、2時間に約0.2MB を加える。シャチの声の音は、再生している間だけ1時間に約64MB。人工衛星からの電波の受信は、1時間に約0.02MB で、電波の記録の画像を1枚開くたびに約1.7MB を加える。風船を1機選んでいる間は、1時間に約3.5MB を加える |
-| 世界の報道 | 1時間に約17〜23MB |
+| 世界の報道 | 1時間に約17〜23MB。見出しの翻訳を初めて使うときは、ブラウザーが翻訳のデータ約76MBを受信する（2026-12-26、Chrome 159 で計測） |
 | Wikipedia の編集 | 1時間に約270MB。Wikimedia の配信には全プロジェクトの変更が入り、圧縮されない。スマートフォンの幅で開いたときは、OFF から始まる |
 | OpenStreetMap の編集 | 1時間に約0.5MB |
 | Crossref の新着論文 | 1時間に約0.3MB |
@@ -126,4 +128,4 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 
 - 自然科学編：[自然放射線](https://github.com/kisik-nskm/Planet_Observatory/issues/11)、[深海の音](https://github.com/kisik-nskm/Planet_Observatory/issues/12)、[深海の映像](https://github.com/kisik-nskm/Planet_Observatory/issues/14)、[雷](https://github.com/kisik-nskm/Planet_Observatory/issues/16)、[雲の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/21)
 - 社会科学編：[インターネットの経路](https://github.com/kisik-nskm/Planet_Observatory/issues/24)、[電力需要](https://github.com/kisik-nskm/Planet_Observatory/issues/25)、[英国の電力の周波数](https://github.com/kisik-nskm/Planet_Observatory/issues/26)、[フィンランドの道路維持管理](https://github.com/kisik-nskm/Planet_Observatory/issues/27)、[フィンランドの船舶と鉄道](https://github.com/kisik-nskm/Planet_Observatory/issues/28)、[ダブリンの騒音と空気質](https://github.com/kisik-nskm/Planet_Observatory/issues/29)、[メルボルンの歩行者](https://github.com/kisik-nskm/Planet_Observatory/issues/30)、[パリのレンタサイクル](https://github.com/kisik-nskm/Planet_Observatory/issues/31)
-- 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)、[見出しの日本語表示](https://github.com/kisik-nskm/Planet_Observatory/issues/4)
+- 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)

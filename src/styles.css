@@ -52,6 +52,7 @@ button[aria-pressed='true'], .sheets button[aria-expanded='true'] { background: 
 .comment button:hover { background: #1d333c; }
 .comment small { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--dot); margin-bottom: 1px; }
 .comment small b { flex: none; background: var(--dot); color: var(--ink); border-radius: 4px; padding: 0 5px; }
+.comment small.machine { margin: 0; color: var(--dim); }
 .comment button { gap: 3px; }
 .comment .bar { grid-area: auto; height: 7px; width: 100%; min-width: 150px; }
 .comment .dot { display: inline-block; width: 8px; height: 8px; margin-right: 5px; }
@@ -150,6 +151,7 @@ div.keyword > * { grid-area: auto; }
 .row.headline .dot { margin-top: 0.4rem; }
 .row.headline .row-title { grid-column: title / -1; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
 .row.headline .row-sub { grid-column: sub / -1; }
+.original { display: block; font-size: 0.84rem; line-height: 1.4; color: var(--dim); }
 .tally li { display: flex; justify-content: space-between; font-size: 0.9rem; padding: 3px 4px; border-bottom: 1px solid rgb(43 67 76 / 0.5); }
 
 .back { margin: 2px 0 8px; }
