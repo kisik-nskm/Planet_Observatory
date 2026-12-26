@@ -12,7 +12,7 @@ import { locate } from './orbit.ts';
 import { SeaSound } from './sound.ts';
 import { OTHER, TONES, byKeyword, newsItems, siteName, toneCounts, toneIndex, toneText, type Article } from './news.ts';
 import {
-  BUOY_COLORS, BUOY_UNKNOWN, DEPTH_COLORS, LAYERS, DROP_COLORS, FIRE_COLOR, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
+  BUOY_COLORS, BUOY_UNKNOWN, DEPTH_COLORS, LAYERS, DROP_COLORS, FIRE_COLOR, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SIGNAL_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
   type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Month, type Shape, type Spot,
 } from './model.ts';
 import { clock, elapsed, fullClock, monthOf, stamp } from './time.ts';
@@ -130,6 +130,8 @@ export class App {
   #keyword: string | null = null;
   #news: { articles: Article[]; keyword: string | null; until: number; items: Item[] } | null = null;
   #bots = false;
+  /** 開いている電波の記録の画像。 */
+  #picture: { id: string; phase: 'loading' | 'ok' | 'error' } | null = null;
   /** 一覧を押している間や、一覧の上にマウスがある間は、行が動かないように一覧の更新を待たせる。 */
   #holding = false;
   /** 「出典とデータの扱い」に出す、昼の画像の月。 */
@@ -154,7 +156,7 @@ export class App {
         this.#panelHead('レイヤー', 'layers'),
         this.#layersPanel,
         h('div', { class: 'panel-foot' },
-          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar、漂流ブイ、NASA FIRMS だけは、このサイトのサーバーが代わりに取得します。',
+          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar、漂流ブイ、NASA FIRMS、SatNOGS だけは、このサイトのサーバーが代わりに取得します。',
             h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い')))),
       h('div', { class: 'controls', role: 'group', 'aria-label': '地球儀の操作' },
         this.#rotate,
@@ -221,6 +223,7 @@ export class App {
   }
 
   select(item: Item | null, move = true): void {
+    if (item?.id !== this.#picture?.id) this.#picture = null;
     this.#selected = item;
     if (item) {
       this.#tab = item.layer;
@@ -314,7 +317,7 @@ export class App {
   #hasRecord(id: LayerId): boolean {
     const state = this.#states.get(id);
     if (!state || state.phase === 'loading') return false;
-    return this.#offsetMinutes === 0 || id === 'quake' || id === 'space' || id === 'satellite' || id === 'orca' || id === 'buoy' || (state.since !== null && state.since <= this.#shownAt())
+    return this.#offsetMinutes === 0 || id === 'quake' || id === 'space' || id === 'satellite' || id === 'signal' || id === 'orca' || id === 'buoy' || (state.since !== null && state.since <= this.#shownAt())
       || !SETS.has(id) && (state.articles ?? state.items).some((item) => item.at <= this.#shownAt() && id !== 'sonde');
   }
 
@@ -326,6 +329,8 @@ export class App {
     // 漂流ブイの最新の観測は数時間前なので、60分前までの間では変えない。
     if (id === 'satellite' || id === 'orca' || id === 'buoy') return state.items;
     if (SETS.has(id)) return this.#set(id)?.items ?? [];
+    // 受信の途中のものは、終わってから出す。
+    if (id === 'signal') return state.items.filter(({ at }) => at <= until && at > until - HOUR);
     if (id === 'radio' && this.#offsetMinutes < 0) return state.sets?.findLast((set) => set.receivedAt <= until)?.items ?? [];
     if (id === 'sonde' && this.#offsetMinutes < 0) {
       return state.items.flatMap((item) => state.tracks?.get(item.id)?.findLast((each) => each.at <= until) ?? (item.at <= until ? item : []));
@@ -639,6 +644,7 @@ export class App {
         }), dot(kind.color, kind.id === 'debris' ? 'speck' : 'square'), h('span', {}, kind.name),
         this.#kinds.has(kind.id) && h('small', {}, `${this.#visible('satellite').filter((item) => item.orbit!.kind === kind.id).length.toLocaleString('ja-JP')}${kind.id === 'debris' ? '個' : '機'}`))));
       case 'radio': return rows(RADIO_COLORS.map(({ color, name }) => [color, name]));
+      case 'signal': return rows([[SIGNAL_COLOR, '受信局（線の先は、受信した衛星）']]);
       case 'orca': return rows([[ORCA_COLOR, '水中マイクの場所']]);
       case 'buoy': return rows([...BUOY_COLORS.map(({ color, name }): [string, string] => [color, name]), [BUOY_UNKNOWN, '水温なし']]);
       case 'fire': return rows([[FIRE_COLOR, '強い熱（火災とは限らない。大きさは回数）']]);
@@ -687,16 +693,18 @@ export class App {
     const items = this.#visible(id);
     const placed = items.filter((item) => item.lat !== null);
     const unplaced = items.filter((item) => item.lat === null);
+    // 電波の受信は、多いときでも100件ほどなので、すべて出す。
+    const limit = id === 'signal' ? Infinity : LIST_LIMIT;
     const section = (title: string, list: Item[], unit = info.unit): HTMLElement[] => list.length === 0 ? [] : [
-      h('h3', {}, title, h('small', {}, list.length > LIST_LIMIT ? SETS.has(id) ? `${list.length}${unit}のうち${LIST_LIMIT}` : `${list.length}件のうち${LIST_LIMIT}件` : `${list.length}${unit}`)),
-      h('ul', { class: 'rows' }, ...list.slice(0, LIST_LIMIT).map((item) => h('li', {}, this.#row(item)))),
+      h('h3', {}, title, h('small', {}, list.length > limit ? SETS.has(id) ? `${list.length}${unit}のうち${LIST_LIMIT}` : `${list.length}件のうち${LIST_LIMIT}件` : `${list.length}${unit}`)),
+      h('ul', { class: 'rows' }, ...list.slice(0, limit).map((item) => h('li', {}, this.#row(item)))),
     ];
     const left = this.#set(id)?.tally ?? (this.#offsetMinutes === 0 || id === 'buoy' ? state?.tally : undefined);
     const tally = left && left.rows.length > 0 ? [
       h('h3', {}, left.title),
       h('ul', { class: 'tally' }, ...left.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', signal: '新しい順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
     const scope = this.#scope(id);
     return [status, ...scope ? [scope] : [], ...section(placedTitle, placed), ...tally, ...id === 'drop' ? section('地図に出していないもの', unplaced, '件') : section('場所のない記事', unplaced)];
   }
@@ -757,6 +765,7 @@ export class App {
         item.layer === 'buoy' && this.#month()?.phase === 'loading' && h('p', { class: 'status', role: 'status' }, '30日間の動きを取得しています'),
         item.layer === 'buoy' && this.#month()?.phase === 'error' && h('p', { class: 'status bad', role: 'status' }, '30日間の動きを取得できませんでした'),
         ...item.mic ? this.#hearing(item) : [],
+        ...item.picture === undefined ? [] : this.#spectrum(item.id, item.picture),
         item.links.length > 0 && h('ul', { class: 'links' }, ...item.links.slice(0, LIST_LIMIT).map((link) =>
           h('li', {}, external(link.url, link.text), link.note !== undefined && h('small', {}, link.note))))),
     ];
@@ -829,6 +838,26 @@ export class App {
     return [[month.days >= 29 ? '30日間の移動' : `記録のある${month.days}日間の移動`, `約${num(month.km, 0)}km（白い線）`], number];
   }
 
+  /** 電波の記録の画像。押したときだけ取得する。 */
+  #spectrum(id: string, url: string): HTMLElement[] {
+    const phase = this.#picture?.id === id ? this.#picture.phase : null;
+    const turn = (next: 'loading' | 'ok' | 'error' | null): void => {
+      if (next !== 'loading' && next !== null && this.#picture?.id !== id || this.#picture?.phase === next) return;
+      this.#picture = next && { id, phase: next };
+      this.render();
+    };
+    const open = phase === 'loading' || phase === 'ok';
+    return [
+      h('button', { type: 'button', class: 'listen', 'data-focus': 'spectrum', 'aria-expanded': String(open), onclick: () => turn(open ? null : 'loading') },
+        open ? '電波の記録の画像を閉じる' : '電波の記録の画像を見る（約1.7MB）'),
+      ...phase === 'error' ? [h('p', { class: 'status bad', role: 'status' }, '画像を取得できませんでした')] : [],
+      ...open ? [h('figure', { class: 'spectrum' },
+        h('p', { class: 'status', role: 'status' }, phase === 'loading' ? '画像を取得しています' : ''),
+        h('img', { src: url, alt: '受信した電波の強さを、周波数と時間ごとに色で示した図', onload: () => turn('ok'), onerror: () => turn('error') }),
+        h('figcaption', {}, '横は周波数、縦は時間（下が始まり）です。明るい所ほど強い電波です。画像：SatNOGS'))] : [],
+    ];
+  }
+
   /** 水中マイクの詳細。音は、押したときだけ再生する。 */
   #hearing(item: Item): HTMLElement[] {
     const { node, heard, total } = item.mic!;
@@ -898,6 +927,7 @@ export class App {
       h('p', {}, '「Cloudflare 経由の通信」と「インターネット通信量の急減」は、このサイトのサーバーが Cloudflare Radar から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '「漂流ブイ」は、このサイトのサーバーが NOAA OSMC から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '「火災など地表の強い熱」は、このサイトのサーバーが NASA FIRMS から代わりに取得して、お使いのブラウザーへ渡します。'),
+      h('p', {}, '「人工衛星からの電波の受信」は、このサイトのサーバーが SatNOGS から代わりに取得し、受信局の位置を丸め、表示に使う項目だけを選んで、お使いのブラウザーへ渡します。電波の記録の画像は、ボタンを押したときだけ Wasabi のサーバーから届くため、お使いの IP アドレスは Wasabi にも伝わります。'),
       h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元への通信を減らすため、お使いのブラウザーに残します。'),
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},

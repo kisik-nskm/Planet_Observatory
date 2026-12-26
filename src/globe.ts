@@ -158,6 +158,12 @@ export class GlobeView {
   readonly #arcs = new Arcs(this.#still);
   readonly #trails = new Trails(0.7);
   readonly #month = new Trails(0.9);
+  /** 受信局から、電波を受信した衛星への線。#beam は選んだもの。 */
+  readonly #beams = new Trails(0.45);
+  readonly #beam = new Trails(1);
+  readonly #tops = new WeakMap<Item, Light>();
+  #beamed: Item[] = [];
+  #beamOf: Item | null = null;
   #trailed: Item[] = [];
   #monthOf: Spot[] = [];
   readonly #wind = new Wind(this.#sky.direction, this.#still);
@@ -180,6 +186,8 @@ export class GlobeView {
   /** 出ている昼の画像の月（01 から 12）が変わったとき。 */
   onMonth: (month: string) => void = () => {};
   #placed: Item[] = [];
+  /** 点を1つにまとめるものは、いちばん新しい1件だけを点として出し、選べるようにする。 */
+  #dots: Item[] = [];
   #selected: Item | null = null;
 
   constructor(element: HTMLElement, world: Topology, onPick: (item: Item) => void) {
@@ -226,7 +234,7 @@ export class GlobeView {
 
     this.#orbit.visible = false;
     this.#globe.renderer().domElement.addEventListener('webglcontextrestored', () => this.#surface.restore());
-    this.#globe.scene().add(this.#surface.object, this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#trails.object, this.#month.object, this.#sats.object, this.#lights.object);
+    this.#globe.scene().add(this.#surface.object, this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#trails.object, this.#month.object, this.#beams.object, this.#beam.object, this.#sats.object, this.#lights.object);
     this.#animate();
     this.#listen(onPick);
     const controls = this.#globe.controls();
@@ -318,7 +326,7 @@ export class GlobeView {
   setWind(wind: { speed: number; density: number } | null): void { this.#wind.set(wind); }
 
   #key(item: Item): string {
-    return `${item.layer}:${item.id}`;
+    return `${item.layer}:${item.point ?? item.id}`;
   }
 
   /** 点を選べるようにする。引きずって地球を回したときは選ばない。 */
@@ -367,7 +375,7 @@ export class GlobeView {
     const camera = this.#globe.camera();
     let best: Item | null = null;
     let closest = reach;
-    for (const item of this.#placed) {
+    for (const item of this.#dots) {
       if (item.path) {
         for (const point of this.#arcs.points(item).filter((_, at) => at % 4 === 0)) {
           const seen = this.#see(point, camera, width, height);
@@ -473,6 +481,8 @@ export class GlobeView {
 
   setItems(items: Item[], selected: Item | null): void {
     this.#placed = items.filter((item) => item.lat !== null && item.lon !== null);
+    const keys = new Set<string>();
+    this.#dots = this.#placed.filter((item) => item.point === undefined || !keys.has(item.point) && keys.add(item.point));
     this.#selected = selected;
     const chosenSat = selected?.layer === 'satellite' ? selected.id : null;
     const flying = this.#placed.filter((item) => item.orbit);
@@ -484,6 +494,7 @@ export class GlobeView {
     else if (!changed) this.#sats.set(flying.map((item) => this.#spot(item)).filter(({ radius }) => radius > 0));
     this.#arcs.set(this.#placed.filter((item) => item.path), selected?.layer === 'radio' ? selected.id : null);
     this.#drawTrails();
+    this.#drawBeams();
     this.#drawOrbit();
     this.#draw();
   }
@@ -515,11 +526,11 @@ export class GlobeView {
 
   #draw(): void {
     const chosen = this.#selected && this.#key(this.#selected);
-    this.#lights.set(this.#placed.filter((item) => !item.orbit && !item.path).map((item) => {
+    this.#lights.set([...this.#dots.filter((item) => !item.orbit && !item.path).map((item) => {
       const spot = this.#spot(item);
       spot.chosen = spot.key === chosen;
       return spot;
-    }));
+    }), ...this.#placed.flatMap((item) => (item.above ? this.#top(item) : []))]);
     const rings: Mark[] = [];
     for (const item of this.#placed) {
       if (item.magnitude === undefined || this.#still) continue;
@@ -549,6 +560,34 @@ export class GlobeView {
     if (trailed.length === this.#trailed.length && trailed.every((item, at) => item === this.#trailed[at])) return;
     this.#trailed = trailed;
     this.#trails.set(trailed.map((item) => ({ color: item.color, places: this.#places(item.trail!) })));
+  }
+
+  #high({ lat, lon, km }: NonNullable<Item['above']>): { x: number; y: number; z: number } {
+    return this.#globe.getCoords(lat, lon, squash(km));
+  }
+
+  /** 受信局から見えた衛星の、小さな点。 */
+  #top(item: Item): Light {
+    let top = this.#tops.get(item);
+    if (!top) {
+      top = { key: `${item.layer}-top:${item.id}`, color: item.color, shape: 'orb', least: 1.4, chosen: false, apart: false, shift: { x: 0, y: 0 }, position: this.#high(item.above!), radius: 0.35 };
+      this.#tops.set(item, top);
+    }
+    return top;
+  }
+
+  /** 受信局から衛星への線。選んだものは、明るい線を重ねる。 */
+  #drawBeams(): void {
+    const beamed = this.#placed.filter((item) => item.above);
+    const line = (item: Item, color: string) => ({ color, places: [this.#globe.getCoords(item.lat!, item.lon!, 0.004), this.#high(item.above!)] });
+    if (beamed.length !== this.#beamed.length || beamed.some((item, at) => item !== this.#beamed[at])) {
+      this.#beamed = beamed;
+      this.#beams.set(beamed.map((item) => line(item, item.color)));
+    }
+    const chosen = this.#selected?.above ? this.#selected : null;
+    if (chosen === this.#beamOf) return;
+    this.#beamOf = chosen;
+    this.#beam.set(chosen ? [line(chosen, '#ffffff')] : []);
   }
 
   /** 選んだ漂流ブイの、30日間の動き。 */

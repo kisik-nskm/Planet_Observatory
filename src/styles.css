@@ -266,3 +266,8 @@ thead th { color: var(--dim); }
 }
 .dot.triangle { border-radius: 0; background: var(--dot); clip-path: polygon(50% 4%, 100% 92%, 0 92%); }
 .dot.plus { border-radius: 0; background: var(--dot); clip-path: polygon(32% 0, 68% 0, 68% 32%, 100% 32%, 100% 68%, 68% 68%, 68% 100%, 32% 100%, 32% 68%, 0 68%, 0 32%, 32% 32%); }
+.dot.dish { border-radius: 0 0 999px 999px; background: var(--dot); height: 6px; width: 12px; }
+.spectrum { margin: 8px 0 0; }
+.spectrum .status:empty { display: none; }
+.spectrum img { display: block; width: 100%; height: auto; border-radius: 6px; }
+.spectrum figcaption { color: var(--dim); font-size: 0.86rem; margin-top: 4px; }

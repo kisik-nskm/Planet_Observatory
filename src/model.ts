@@ -5,8 +5,8 @@ import type { Article } from './news.ts';
 
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
-export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus' | 'drift';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'buoy' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
+export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus' | 'drift' | 'dish';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'signal' | 'orca' | 'buoy' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';
@@ -70,6 +70,12 @@ export interface Item {
   orbit?: Orbit;
   /** 電波の送信地点と受信地点 */
   path?: { from: { lat: number; lon: number }; to: { lat: number; lon: number }; km: number };
+  /** 地球儀で1つの点にまとめるものを見分ける値。無いときは id を使う。 */
+  point?: string;
+  /** 受信局から最も高く見えたときの、衛星の位置 */
+  above?: { lat: number; lon: number; km: number };
+  /** 押したときだけ出す、電波の記録の画像のアドレス */
+  picture?: string;
   /** 水中マイク */
   mic?: Mic;
   /** 漂流ブイが3日間に通った位置。古い順。 */
@@ -188,6 +194,13 @@ export const LAYERS: LayerInfo[] = [
     about: '3,000km 以上届いた電波を、周波数ごとに20本まで無作為に選んでいます。弧は最短の経路で、実際に通った経路ではありません。',
   },
   {
+    id: 'signal', mode: 'earth', name: '人工衛星からの電波の受信', shape: 'dish', tab: '衛星の電波', kind: '観測値', unit: '件',
+    source: 'SatNOGS', sourceUrl: 'https://network.satnogs.org/',
+    license: 'CC BY-SA 4.0', licenseUrl: 'https://creativecommons.org/licenses/by-sa/4.0/',
+    intervalText: '30分ごと',
+    about: '世界の有志の受信局が、上空を通る人工衛星から受信した電波の記録です。SatNOGS が受信できたと判定したものだけを出しています。受信局の位置は約100km 単位に丸めています。衛星の位置は計算値です。受信局は欧州に多く、点の無い所に電波が届いていないわけではありません。',
+  },
+  {
     id: 'orca', mode: 'earth', name: 'シャチの声', shape: 'ring', tab: 'シャチ', kind: '観測値', unit: 'か所',
     source: 'Orcasound', sourceUrl: 'https://www.orcasound.net/',
     license: 'CC BY-NC-SA 4.0', licenseUrl: 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
@@ -275,6 +288,7 @@ export const buoyColor = (temperature: number | null): string =>
 export const WIKI_COLOR = '#f2e38b';
 export const OSM_COLOR = '#8fe08f';
 export const FIRE_COLOR = '#ff6a2b';
+export const SIGNAL_COLOR = '#b9e34a';
 export const PAPER_COLOR = '#c9b2ff';
 export const TRAFFIC_COLOR = '#6fbdf5';
 export const DROP_COLORS = { open: '#ff7d5c', ended: '#c7a49a' };

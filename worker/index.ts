@@ -1,6 +1,8 @@
+import { SLICE, SLICES, nextPage, readReceptions, satnogsUrl } from './satnogs.ts';
+
 interface Env { RADAR_TOKEN: string }
-/** urls は順に1つずつ、または同時に取得する。read は、応答を画面へ渡す文字にする。 */
-interface Route { urls: string[]; token?: boolean; inTurn?: boolean; keep: number; type: string; read: (responses: Response[]) => Promise<string> }
+/** urls は順に1つずつ、または同時に取得する。next は、応答に続きのページがあれば、そのアドレスを返す。key は、残した値を見分ける名前（無いときは要求のパス）。read は、応答を画面へ渡す文字にする。 */
+interface Route { urls: string[]; token?: boolean; inTurn?: boolean; next?: (response: Response) => string | null; key?: string; keep: number; type: string; read: (responses: Response[]) => Promise<string> }
 
 const RADAR = 'https://api.cloudflare.com/client/v4/radar';
 const MINUTE = 60_000;
@@ -76,28 +78,46 @@ const ROUTES: Record<string, Route> = {
   // 種別ごとに、最新の観測と、3日間の約6時間ごとの観測。
   '/api/buoys': buoys(BUOY_URLS),
 };
+/** 1つの区切りで続けて取得するページの数の上限。1ページは25件で、ふだんは1〜2ページ。 */
+const PAGES = 6;
+/** SatNOGS の受信の記録。30分ごとの区切りで、0 がいまを含む区切り、1 がその1つ前。 */
+function satnogs(back: number): Route {
+  const url = satnogsUrl(Date.now() - back * SLICE);
+  return {
+    urls: [url], next: (response) => nextPage(response.headers.get('link')), key: url, keep: 20 * MINUTE, type: 'application/json',
+    read: async (responses) => {
+      if (nextPage(responses.at(-1)!.headers.get('link'))) throw new Error('受信の記録が多すぎます');
+      return JSON.stringify(readReceptions(await Promise.all(responses.map((response) => response.json() as Promise<any[]>))));
+    },
+  };
+}
 /** 選んだブイの、30日間の約6時間ごとの観測。番号は数字だけを受け付ける。 */
 function routeOf(pathname: string): Route | undefined {
   if (Object.hasOwn(ROUTES, pathname)) return ROUTES[pathname];
+  const back = /^\/api\/satnogs\/(\d)$/.exec(pathname)?.[1];
+  if (back !== undefined) return Number(back) < SLICES ? satnogs(Number(back)) : undefined;
   const id = /^\/api\/buoys\/(\d{5,7})$/.exec(pathname)?.[1];
   return id === undefined ? undefined : buoys([OSMC + is('platform_code', id) + `&platform_type=~${encodeURIComponent('"DRIFTING BUOYS.*"')}` + '&time%3E=now-30days' + order('orderByClosest("platform_code,time/6hours")')]);
 }
 async function ask(route: Route, token: string): Promise<Response[]> {
   const get = (url: string): Promise<Response> => fetch(url, { headers: route.token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(20_000) });
-  if (!route.inTurn) return Promise.all(route.urls.map(get));
+  if (!route.inTurn && !route.next) return Promise.all(route.urls.map(get));
   const responses: Response[] = [];
-  for (const url of route.urls) {
+  const urls = [...route.urls];
+  for (let url = urls.shift(); url !== undefined; url = urls.shift()) {
     const response = await get(url);
     responses.push(response);
     if (!response.ok) break;
+    const more = route.next?.(response);
+    if (more && responses.length < PAGES) urls.push(more);
   }
   return responses;
 }
 /** 取得した値を少しの間残し、見る人が増えても提供元への要求を増やさない。 */
 const kept = new Map<string, { until: number; body: string }>();
-function keep(pathname: string, until: number, body: string): void {
+function keep(name: string, until: number, body: string): void {
   for (const [key, each] of kept) if (each.until <= Date.now()) kept.delete(key);
-  kept.set(pathname, { until, body });
+  kept.set(name, { until, body });
 }
 
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': "default-src 'none'" };
@@ -134,7 +154,8 @@ export default {
     if (!route && !fires) return new Response(null, { status: 404, headers: HEADERS });
     if (incoming.method !== 'GET') return reply('{}', 405, undefined, { Allow: 'GET' });
     if (!route) return passFires(pathname);
-    const saved = kept.get(pathname);
+    const name = route.key ?? pathname;
+    const saved = kept.get(name);
     if (saved && Date.now() < saved.until) return reply(saved.body, 200, route.type);
     try {
       const responses = await ask(route, env.RADAR_TOKEN);
@@ -143,7 +164,7 @@ export default {
       const failed = responses.find(({ ok }) => !ok);
       if (failed) throw new Error(`提供元が ${failed.status} を返しました`);
       const body = await route.read(responses);
-      keep(pathname, Date.now() + route.keep, body);
+      keep(name, Date.now() + route.keep, body);
       return reply(body, 200, route.type);
     } catch (error) {
       console.error(pathname, error instanceof Error ? error.message : '失敗');
