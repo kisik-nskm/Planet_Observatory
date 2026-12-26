@@ -87,9 +87,9 @@ export function paperSet(papers: Paper[], country: (code: string) => Country, no
   const groups = new Map<string, Paper[]>();
   for (const paper of papers) for (const code of paper.countries) groups.set(code, [...groups.get(code) ?? [], paper]);
   const all = [...groups].sort(([, a], [, b]) => b.length - a.length || b[0].at - a[0].at).map(([code, list]): Item => {
-    const { name, west } = country(code);
+    const { name, place } = country(code);
     return {
-      layer: 'paper', id: code, title: `${name}　${list.length}件`, summary: list[0].title, lat: west?.lat ?? null, lon: west?.lon ?? null, at: list[0].at,
+      layer: 'paper', id: code, title: `${name}　${list.length}件`, summary: list[0].title, lat: place?.lat ?? null, lon: place?.lon ?? null, at: list[0].at,
       timeLabel: '最新の登録', color: PAPER_COLOR, radius: Math.min(0.55 + 0.3 * Math.sqrt(list.length), 3),
       comments: list.slice(0, COMMENTS).map(({ doi, title }) => ({ id: doi, kicker: name, text: title })),
       facts: [['論文の数', `${list.length}件`]],

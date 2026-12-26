@@ -58,14 +58,6 @@ test('サービスの急減は国の点にせず、一覧にだけ出す', () =>
   assert.deepEqual(items.filter(({ lat }) => lat === null).map(({ title }) => title), ['EXAMPLE-SERVICE', 'Example Cloud', '仏領ギアナ　全体']);
 });
 
-test('国の2つの点は、代表の位置の左右に分かれる', () => {
-  for (const code of ['JP', 'US', 'SG', 'BE', 'XK']) {
-    const { center, west, east } = country(code);
-    assert.ok(west!.lon < center!.lon && center!.lon < east!.lon && east!.lon - west!.lon < 13, code);
-  }
-  assert.deepEqual(country('GF'), { name: '仏領ギアナ', center: null, west: null, east: null });
-});
-
 test('Worker は、決めたアドレスの GET だけに答え、値を残して要求を減らし、失敗の内容を渡さない', async () => {
   let status = 403;
   const calls: { url: string; auth: string }[] = [];

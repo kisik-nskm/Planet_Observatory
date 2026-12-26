@@ -416,11 +416,12 @@ export class GlobeView {
       if (next) point.lerp(next as Vector3, Math.min(Math.max((Date.now() + shown.shift - this.#flight.from) / STEP, 0), 1));
       return this.#see(point, camera, width, height);
     }
-    const point = this.#point.copy(this.#spot(item).position as Vector3);
+    const spot = this.#spot(item);
+    const point = this.#point.copy(spot.position as Vector3);
     const distance = camera.position.length();
     if (point.dot(camera.position) / (point.length() * distance) < 100 / distance + 0.1) return null;
     point.project(camera);
-    return { x: (point.x + 1) / 2 * width, y: (1 - point.y) / 2 * height };
+    return { x: (point.x + 1) / 2 * width + spot.shift.x, y: (1 - point.y) / 2 * height + spot.shift.y };
   }
 
   /** 地球から離れた点が画面のどこにあるか。地球の陰と、カメラの後ろは null。 */
@@ -476,6 +477,7 @@ export class GlobeView {
     if (!spot) {
       spot = {
         key: this.#key(item), color: item.color, shape: item.orbit?.kind === 'debris' ? 'speck' : layerInfo(item.layer).shape, shares: item.shares, chosen: false,
+        apart: layerInfo(item.layer).mode === 'humanity', shift: { x: 0, y: 0 },
         position: this.#globe.getCoords(item.lat!, item.lon!, this.#altitude(item)),
         radius: item.altitudeKm === undefined ? 100 * item.radius * Math.PI / 180 : 0.9,
       };

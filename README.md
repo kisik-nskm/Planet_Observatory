@@ -57,7 +57,7 @@ Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref
 
 論文の国は、著者の所属先の文字が英語の国名で終わるときだけ読み取ります。大学の名前からは推測しません。米国の Georgia、New Jersey、New Mexico は、同じ名前の国と取り違えないように除きます。
 
-地図の形は [Natural Earth](https://www.naturalearthdata.com/)（パブリックドメイン）、地表の画像は NASA [Blue Marble](https://visibleearth.nasa.gov/images/73909/december-blue-marble-next-generation-w-topography-and-bathymetry) と [Black Marble](https://visibleearth.nasa.gov/images/144898/earth-at-night-black-marble-2016-color-maps) です。
+地図の形と、国・地域の点を出す首都の位置は [Natural Earth](https://www.naturalearthdata.com/)（パブリックドメイン）、地表の画像は NASA [Blue Marble](https://visibleearth.nasa.gov/images/73909/december-blue-marble-next-generation-w-topography-and-bathymetry) と [Black Marble](https://visibleearth.nasa.gov/images/144898/earth-at-night-black-marble-2016-color-maps) です。
 
 ## 起動、テスト、配備
 
@@ -68,6 +68,7 @@ npm ci
 npm run dev             # 開発用サーバー。ファイルを変えるたびに提供元へつなぎ直す
 npm test                # 模擬の応答だけを使う。提供元には接続しない
 npm run build           # 型検査をして dist/ に書き出す
+node scripts/make-capitals.mjs   # 首都の位置の src/assets/capitals.json を作り直す（ふだんは使わない）
 npm run check:sources   # 10の提供元に接続し、読み取れるかを調べる（定期実行しない）
 ```
 
