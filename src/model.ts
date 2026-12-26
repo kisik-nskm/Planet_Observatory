@@ -5,8 +5,8 @@ import type { Article } from './news.ts';
 
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
-export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
+export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus' | 'drift';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'buoy' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';
@@ -27,6 +27,18 @@ export interface Comment {
   /** text の前に出す点の色。報道の見出しの論調に使う。 */
   tone?: string;
   counts?: number[];
+}
+
+export interface Spot { lat: number; lon: number }
+
+/** 選んだ漂流ブイの、30日間の動き。days は、実際に記録のある日数。 */
+export interface Month {
+  id: string;
+  phase: 'loading' | 'ok' | 'error';
+  /** 通った位置。古い順。 */
+  trail: Spot[];
+  km: number;
+  days: number;
 }
 
 /** 地球儀の点、または一覧の1行。場所が分からないものは lat と lon が null。 */
@@ -58,6 +70,8 @@ export interface Item {
   path?: { from: { lat: number; lon: number }; to: { lat: number; lon: number }; km: number };
   /** 水中マイク */
   mic?: Mic;
+  /** 漂流ブイが3日間に通った位置。古い順。 */
+  trail?: Spot[];
   facts: [string, string][];
   links: Link[];
   note?: string;
@@ -101,6 +115,8 @@ export interface LayerState {
   space?: SpaceWeather;
   /** 受信した電波の記録。古い順。 */
   sets?: { receivedAt: number; items: Item[] }[];
+  /** 選んだ漂流ブイの、30日間の動き */
+  month?: Month;
   /** 1回の受信ごとに入れ替わる一覧。古い順。 */
   pages?: LayerSet[];
   /** 点にできないものの件数。見出しと、名前ごとの件数。 */
@@ -178,6 +194,13 @@ export const LAYERS: LayerInfo[] = [
     traffic: '通信量は、再生中だけ1時間に約64MB。',
   },
   {
+    id: 'buoy', mode: 'earth', name: '漂流ブイ', shape: 'drift', tab: 'ブイ', kind: '観測値', unit: '台',
+    source: 'NOAA OSMC', sourceUrl: 'https://osmc.noaa.gov/erddap/info/OSMC_flattened/index.html',
+    license: 'CC0 1.0', licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
+    intervalText: '30分ごと',
+    about: '海面を漂う観測ブイの、実測の位置と水温です。線はブイが通った位置を結んだもので、海流そのものの観測値ではありません。ブイは海の流れのほか、風や波でも動きます。多くは数時間前の観測です。',
+  },
+  {
     id: 'news', mode: 'humanity', name: '世界の報道', shape: 'ring', tab: '報道', kind: '機械分類', unit: '件',
     source: 'GDELT', sourceUrl: 'https://www.gdeltproject.org/',
     license: '出典を示せば自由に利用可', licenseUrl: 'https://www.gdeltproject.org/about.html',
@@ -230,6 +253,14 @@ export const layerInfo = (id: LayerId): LayerInfo => LAYERS.find((layer) => laye
 export const DEPTH_COLORS = { shallow: '#ffd166', middle: '#f0824a', deep: '#b79cf2' };
 export const depthColor = (km: number): string =>
   km < 70 ? DEPTH_COLORS.shallow : km < 300 ? DEPTH_COLORS.middle : DEPTH_COLORS.deep;
+
+/** 漂流ブイの水温の区分。below は、この温度より低いもの（℃）。 */
+export const BUOY_COLORS = [
+  { color: '#5b9bff', name: '5℃ 未満', below: 5 }, { color: '#3fd0c0', name: '5〜15℃', below: 15 }, { color: '#ffd54a', name: '15〜25℃', below: 25 }, { color: '#ff6b57', name: '25℃ 以上', below: Infinity },
+];
+export const BUOY_UNKNOWN = '#9aa7b0';
+export const buoyColor = (temperature: number | null): string =>
+  temperature === null ? BUOY_UNKNOWN : BUOY_COLORS.find(({ below }) => temperature < below)!.color;
 
 export const WIKI_COLOR = '#f2e38b';
 export const OSM_COLOR = '#8fe08f';

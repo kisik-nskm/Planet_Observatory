@@ -12,8 +12,8 @@ import { locate } from './orbit.ts';
 import { SeaSound } from './sound.ts';
 import { OTHER, TONES, byKeyword, newsItems, siteName, toneCounts, toneIndex, toneText, type Article } from './news.ts';
 import {
-  DEPTH_COLORS, LAYERS, DROP_COLORS, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
-  type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Shape,
+  BUOY_COLORS, BUOY_UNKNOWN, DEPTH_COLORS, LAYERS, DROP_COLORS, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
+  type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Month, type Shape, type Spot,
 } from './model.ts';
 import { clock, elapsed, fullClock, monthOf, stamp } from './time.ts';
 import { zoomOfKey, type Zoom } from './zoom.ts';
@@ -81,6 +81,7 @@ function patch(parent: Element, fresh: Element[]): void {
   });
 }
 const LIST_LIMIT = 50;
+const NO_TRAIL: Spot[] = [];
 /** 1回の受信ごとに一覧が入れ替わるレイヤー */
 const SETS = new Set<LayerId>(['paper', 'traffic', 'drop']);
 /** 押し続けたときに、続けて変え始めるまでの時間と、1段階ごとの間隔（ミリ秒） */
@@ -153,7 +154,7 @@ export class App {
         this.#panelHead('レイヤー', 'layers'),
         this.#layersPanel,
         h('div', { class: 'panel-foot' },
-          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar だけは、このサイトのサーバーが代わりに取得します。',
+          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar と漂流ブイだけは、このサイトのサーバーが代わりに取得します。',
             h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い')))),
       h('div', { class: 'controls', role: 'group', 'aria-label': '地球儀の操作' },
         this.#rotate,
@@ -284,6 +285,7 @@ export class App {
     const items = shown.flatMap((info) => this.#visible(info.id));
     this.#globe.setItems(items, this.#selected);
     this.#globe.setTrack(this.#selected?.layer === 'sonde' ? this.#track(this.#selected.id) : []);
+    this.#globe.setMonth(this.#month()?.trail ?? NO_TRAIL);
     this.#comments.setItems(items);
     const space = shown.some((info) => info.id === 'space') ? this.#states.get('space')?.space : undefined;
     const [speed, density] = [this.#reading(space?.speed), this.#reading(space?.density)];
@@ -311,7 +313,7 @@ export class App {
   #hasRecord(id: LayerId): boolean {
     const state = this.#states.get(id);
     if (!state || state.phase === 'loading') return false;
-    return this.#offsetMinutes === 0 || id === 'quake' || id === 'space' || id === 'satellite' || id === 'orca' || (state.since !== null && state.since <= this.#shownAt())
+    return this.#offsetMinutes === 0 || id === 'quake' || id === 'space' || id === 'satellite' || id === 'orca' || id === 'buoy' || (state.since !== null && state.since <= this.#shownAt())
       || !SETS.has(id) && (state.articles ?? state.items).some((item) => item.at <= this.#shownAt() && id !== 'sonde');
   }
 
@@ -320,7 +322,8 @@ export class App {
     if (!state || !this.#hasRecord(id)) return [];
     if (state.articles) return this.#newsItems();
     const until = this.#shownAt();
-    if (id === 'satellite' || id === 'orca') return state.items;
+    // 漂流ブイの最新の観測は数時間前なので、60分前までの間では変えない。
+    if (id === 'satellite' || id === 'orca' || id === 'buoy') return state.items;
     if (SETS.has(id)) return this.#set(id)?.items ?? [];
     if (id === 'radio' && this.#offsetMinutes < 0) return state.sets?.findLast((set) => set.receivedAt <= until)?.items ?? [];
     if (id === 'sonde' && this.#offsetMinutes < 0) {
@@ -333,6 +336,12 @@ export class App {
   /** 表示する時刻までに受信した、最後の一覧。 */
   #set(id: LayerId): LayerSet | undefined {
     return this.#states.get(id)?.pages?.findLast((set) => this.#offsetMinutes === 0 || set.receivedAt <= this.#shownAt());
+  }
+
+  /** 選んでいる漂流ブイの、30日間の動き。 */
+  #month(): Month | undefined {
+    const month = this.#states.get('buoy')?.month;
+    return this.#selected?.layer === 'buoy' && month?.id === this.#selected.id ? month : undefined;
   }
 
   /** 選んだ風船の、表示する時刻までの軌跡。 */
@@ -630,6 +639,7 @@ export class App {
         this.#kinds.has(kind.id) && h('small', {}, `${this.#visible('satellite').filter((item) => item.orbit!.kind === kind.id).length.toLocaleString('ja-JP')}${kind.id === 'debris' ? '個' : '機'}`))));
       case 'radio': return rows(RADIO_COLORS.map(({ color, name }) => [color, name]));
       case 'orca': return rows([[ORCA_COLOR, '水中マイクの場所']]);
+      case 'buoy': return rows([...BUOY_COLORS.map(({ color, name }): [string, string] => [color, name]), [BUOY_UNKNOWN, '水温なし']]);
       case 'news': return rows(TONES.map(({ color, name }) => [color, name]));
       case 'wiki': return rows([[WIKI_COLOR, '編集された記事の場所']]);
       case 'osm': return rows([[OSM_COLOR, '編集された範囲の中心']]);
@@ -679,12 +689,12 @@ export class App {
       h('h3', {}, title, h('small', {}, list.length > LIST_LIMIT ? SETS.has(id) ? `${list.length}${unit}のうち${LIST_LIMIT}` : `${list.length}件のうち${LIST_LIMIT}件` : `${list.length}${unit}`)),
       h('ul', { class: 'rows' }, ...list.slice(0, LIST_LIMIT).map((item) => h('li', {}, this.#row(item)))),
     ];
-    const left = this.#set(id)?.tally ?? (this.#offsetMinutes === 0 ? state?.tally : undefined);
+    const left = this.#set(id)?.tally ?? (this.#offsetMinutes === 0 || id === 'buoy' ? state?.tally : undefined);
     const tally = left && left.rows.length > 0 ? [
       h('h3', {}, left.title),
       h('ul', { class: 'tally' }, ...left.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
     const scope = this.#scope(id);
     return [status, ...scope ? [scope] : [], ...section(placedTitle, placed), ...tally, ...id === 'drop' ? section('地図に出していないもの', unplaced, '件') : section('場所のない記事', unplaced)];
   }
@@ -740,8 +750,10 @@ export class App {
         item.depthKm !== undefined && this.#depthGauge(item),
         h('dl', {},
           ...item.mic && item.mic.total === 0 ? [] : [fact(item.timeLabel, this.#time(item.at))],
-          ...[...item.facts, ...this.#orbitFacts(item)].map(([name, value]) => fact(name, value)),
+          ...[...item.facts, ...this.#orbitFacts(item), ...this.#monthFacts(item)].map(([name, value]) => fact(name, value)),
           fact('出典', external(info.sourceUrl, info.source))),
+        item.layer === 'buoy' && this.#month()?.phase === 'loading' && h('p', { class: 'status', role: 'status' }, '30日間の動きを取得しています'),
+        item.layer === 'buoy' && this.#month()?.phase === 'error' && h('p', { class: 'status bad', role: 'status' }, '30日間の動きを取得できませんでした'),
         ...item.mic ? this.#hearing(item) : [],
         item.links.length > 0 && h('ul', { class: 'links' }, ...item.links.slice(0, LIST_LIMIT).map((link) =>
           h('li', {}, external(link.url, link.text), link.note !== undefined && h('small', {}, link.note))))),
@@ -805,6 +817,14 @@ export class App {
       ...item.orbit.near.length > 0 ? [['ドッキング中', item.orbit.near.join('、')] as [string, string]] : [],
       ...origin ? [['説明', origin] as [string, string]] : [], ['カタログ番号', number],
     ];
+  }
+
+  #monthFacts(item: Item): [string, string][] {
+    if (item.layer !== 'buoy') return [];
+    const month = this.#month();
+    const number: [string, string] = ['ブイの番号', item.id];
+    if (month?.phase !== 'ok') return [number];
+    return [[month.days >= 29 ? '30日間の移動' : `記録のある${month.days}日間の移動`, `約${num(month.km, 0)}km（白い線）`], number];
   }
 
   /** 水中マイクの詳細。音は、押したときだけ再生する。 */
@@ -874,6 +894,7 @@ export class App {
       h('p', {}, '表示するデータは、お使いのブラウザーが下の提供元から直接取得します。そのため、お使いの IP アドレスが提供元に伝わります。レイヤーをOFFにすると、その提供元への通信を止めます。'),
       h('p', {}, 'OpenStreetMap のファイルと Orcasound の音は Amazon のサーバーから届くため、お使いの IP アドレスは Amazon にも伝わります。'),
       h('p', {}, '「Cloudflare 経由の通信」と「インターネット通信量の急減」は、このサイトのサーバーが Cloudflare Radar から代わりに取得して、お使いのブラウザーへ渡します。'),
+      h('p', {}, '「漂流ブイ」は、このサイトのサーバーが NOAA OSMC から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元への通信を減らすため、お使いのブラウザーに残します。'),
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},
