@@ -30,6 +30,8 @@
 | `src/sound.ts` | 水中マイクの音の再生 |
 | `src/app.ts`、`src/comments.ts`、`src/hint.ts`、`src/chart.ts` | 画面の部品、吹き出し、説明のバルーン、グラフ |
 | `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/trails.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts` | 地球儀、点、太陽と星、電波の弧、漂流ブイの通った線、太陽風の流れ、オーロラの明るさの変化、拡大縮小 |
+| `src/surface.ts`、`src/tiles.ts`、`src/lines.ts` | 地表の画像の月ごとの切り替えと、拡大したときの細かい画像、海岸線と国境の線 |
+| `public/surface/` | 地表の画像。月ごと（`01`〜`12`）と夜（`night`）に、4096×2048 の1枚と、細かい画像128枚 |
 | `public/_headers` | 接続できる提供元の一覧（Content-Security-Policy） |
 
 ## データの出典
@@ -64,7 +66,7 @@ Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref
 
 火災など地表の強い熱は、人工衛星が自動で検出したもので、火災とは限りません。信頼度が「low」の検出を除き、緯度経度1度ごとにまとめ、検出した場所の平均の位置に点を出します。2機の衛星が同じ熱源を何回も検出するため、回数は熱源の数ではありません。
 
-地図の形と、国・地域の点を出す首都の位置は [Natural Earth](https://www.naturalearthdata.com/)（パブリックドメイン）、地表の画像は NASA [Blue Marble](https://visibleearth.nasa.gov/images/73909/december-blue-marble-next-generation-w-topography-and-bathymetry) と [Black Marble](https://visibleearth.nasa.gov/images/144898/earth-at-night-black-marble-2016-color-maps) です。
+地図の形と、国・地域の点を出す首都の位置は [Natural Earth](https://www.naturalearthdata.com/)（パブリックドメイン）、地表の画像は NASA [Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry)（2004年1月〜12月）と [Black Marble](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps)（2016年）です。昼の画像は、表示している時刻の日本時間の月に合わせて替わります。拡大すると、見えている範囲だけを 16384×8192 に近い細かさの画像に替えます。届かないときは、4096×2048 の画像を出し続けます。NASA の素材は、[出典を示せば一般に自由に使えます](https://www.nasa.gov/nasa-brand-center/images-and-media/)。
 
 ## 起動、テスト、配備
 
@@ -76,6 +78,7 @@ npm run dev             # 開発用サーバー。ファイルを変えるたび
 npm test                # 模擬の応答だけを使う。提供元には接続しない
 npm run build           # 型検査をして dist/ に書き出す
 node scripts/make-capitals.mjs   # 首都の位置の src/assets/capitals.json を作り直す（ふだんは使わない）
+node scripts/make-surface.mjs <元の画像のフォルダ>   # public/surface/ の地表の画像を作り直す（ふだんは使わない）
 npm run check:sources   # 12の提供元に接続し、読み取れるかを調べる（定期実行しない）
 ```
 
@@ -92,13 +95,14 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 
 ## 無料プランの使用量
 
-[静的アセットの配信は無料で、回数の上限がありません](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。Worker のプログラムは、静的ファイルに無いアドレスでだけ動きます。Workers Free で動かせるのは、1日に10万回までです。社会科学編を1時間開くと、Cloudflare Radar の2つのレイヤーの更新で8回動きます（30分ごとの更新で2回、10分ごとの更新で6回）。自然科学編を1時間開くと、漂流ブイの更新で2回動き、漂流ブイを1台選ぶたびに1回加わります。火災など地表の強い熱の2つのファイルの更新で、さらに4回動きます。社会科学編だけなら、1日に約12,500人が1時間ずつ開くと上限に達します。存在しないアドレスへの要求も、1回に数えます。上限を超えると、この4つのレイヤーだけが更新できなくなり、ほかのレイヤーは表示できます。配信するファイルは、合わせて約4.3MB です。
+[静的アセットの配信は無料で、回数の上限がありません](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。Worker のプログラムは、静的ファイルに無いアドレスでだけ動きます。Workers Free で動かせるのは、1日に10万回までです。社会科学編を1時間開くと、Cloudflare Radar の2つのレイヤーの更新で8回動きます（30分ごとの更新で2回、10分ごとの更新で6回）。自然科学編を1時間開くと、漂流ブイの更新で2回動き、漂流ブイを1台選ぶたびに1回加わります。火災など地表の強い熱の2つのファイルの更新で、さらに4回動きます。社会科学編だけなら、1日に約12,500人が1時間ずつ開くと上限に達します。存在しないアドレスへの要求も、1回に数えます。上限を超えると、この4つのレイヤーだけが更新できなくなり、ほかのレイヤーは表示できます。配信するファイルは、合わせて1,682個、約83MB です（うち地表の画像が1,677個、約80MB）。[Workers Free で配信できるのは、20,000個まで、1個25MiB まで](https://developers.cloudflare.com/workers/platform/limits/#static-assets)です。
 
-閲覧者1人の通信量の目安は次のとおりです（2026-12-24 の計測）。
+閲覧者1人の通信量の目安は次のとおりです（2026-12-24 の計測。「開いたとき」と「地球儀の拡大」は 2026-12-26）。
 
 | 内容 | 通信量 |
 |---|---|
-| 開いたとき | 約2.4MB |
+| 開いたとき | 約2.0MB（うち地表の画像が約1.0MB） |
+| 地球儀の拡大 | 新しい場所を拡大するたびに加わる。いちばん拡大したときは多くの場所で約0.1MB。「東京付近へ」の距離では多くの場所で約0.8MB、昼と夜の境にかかる陸地で最大約3MB。スマートフォンの幅では、その半分ほど |
 | 自然科学編 | 1時間に約6.4MB（漂流ブイの約0.4MB と、火災など地表の強い熱の約3MB を含む。約3MB は、ファイルを gzip で圧縮した大きさからの見込み）。スペースデブリを ON にすると、2時間に約0.2MB を加える。シャチの声の音は、再生している間だけ1時間に約64MB。風船を1機選んでいる間は、1時間に約3.5MB を加える |
 | 世界の報道 | 1時間に約17〜23MB |
 | Wikipedia の編集 | 1時間に約270MB。Wikimedia の配信には全プロジェクトの変更が入り、圧縮されない。スマートフォンの幅で開いたときは、OFF から始まる |
@@ -119,4 +123,4 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 
 - 自然科学編：[自然放射線](https://github.com/kisik-nskm/Planet_Observatory/issues/11)、[深海の音](https://github.com/kisik-nskm/Planet_Observatory/issues/12)、[深海の映像](https://github.com/kisik-nskm/Planet_Observatory/issues/14)、[雷](https://github.com/kisik-nskm/Planet_Observatory/issues/16)、[衛星の電波](https://github.com/kisik-nskm/Planet_Observatory/issues/18)、[宇宙線](https://github.com/kisik-nskm/Planet_Observatory/issues/19)、[雲の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/21)
 - 社会科学編：[インターネットの経路](https://github.com/kisik-nskm/Planet_Observatory/issues/24)、[電力需要](https://github.com/kisik-nskm/Planet_Observatory/issues/25)、[英国の電力の周波数](https://github.com/kisik-nskm/Planet_Observatory/issues/26)、[フィンランドの道路維持管理](https://github.com/kisik-nskm/Planet_Observatory/issues/27)、[フィンランドの船舶と鉄道](https://github.com/kisik-nskm/Planet_Observatory/issues/28)、[ダブリンの騒音と空気質](https://github.com/kisik-nskm/Planet_Observatory/issues/29)、[メルボルンの歩行者](https://github.com/kisik-nskm/Planet_Observatory/issues/30)、[パリのレンタサイクル](https://github.com/kisik-nskm/Planet_Observatory/issues/31)
-- 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)、[見出しの日本語表示](https://github.com/kisik-nskm/Planet_Observatory/issues/4)、[月ごとの地表の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/5)
+- 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)、[見出しの日本語表示](https://github.com/kisik-nskm/Planet_Observatory/issues/4)
