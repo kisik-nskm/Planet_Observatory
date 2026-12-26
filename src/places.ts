@@ -2,6 +2,7 @@ import { geoArea, geoCentroid, geoContains } from 'd3-geo';
 import type { Polygon } from 'geojson';
 import { feature } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
+import capitals from './assets/capitals.json' with { type: 'json' };
 
 const names = new Intl.DisplayNames('ja', { type: 'region' });
 
@@ -32,27 +33,24 @@ export function countryFinder(world: Topology): (lat: number, lon: number) => st
 }
 
 interface Place { lat: number; lon: number }
-/** 国の名前と、代表の位置。west と east は、同じ国に2つの点を出すときに重ならないように、国の広さに合わせて左右へずらしたもの。 */
-export interface Country { name: string; center: Place | null; west: Place | null; east: Place | null }
+/** 国・地域の名前と、点を出す位置。地図に形が無いときは null。 */
+export interface Country { name: string; place: Place | null }
 
-/** 国の記号（JP など）から、日本語の名前と、最も広い陸地の中心を調べる。 */
+/** 国の記号（JP など）から、日本語の名前と、首都の位置を調べる。首都の無い地域は最大の都市、都市データに都市の無い地域は最も広い陸地の中心にする。 */
 export function countryIndex(world: Topology): (code: string) => Country {
-  const places = new Map<string, { area: number; lat: number; lon: number }>();
-  for (const { id, geometry, properties } of feature(world, world.objects.countries as GeometryCollection<{ name?: string }>).features) {
-    // 地図データでは、コソボに番号がない。
-    const code = id === undefined ? properties?.name === 'Kosovo' ? 'XK' : undefined : new Intl.Locale(`und-${String(id).padStart(3, '0')}`).region;
-    if (!code) continue;
+  const places = new Map<string, Place>(Object.entries(capitals).map(([code, [lat, lon]]) => [code, { lat, lon }]));
+  const largest = new Map<string, number>();
+  for (const { id, geometry } of feature(world, world.objects.countries as GeometryCollection).features) {
+    const code = id === undefined ? undefined : new Intl.Locale(`und-${String(id).padStart(3, '0')}`).region;
+    if (!code || code in capitals) continue;
     for (const coordinates of geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.type === 'MultiPolygon' ? geometry.coordinates : []) {
       const shape: Polygon = { type: 'Polygon', coordinates };
       const area = geoArea(shape);
-      if (area <= (places.get(code)?.area ?? 0)) continue;
+      if (area <= (largest.get(code) ?? 0)) continue;
+      largest.set(code, area);
       const [lon, lat] = geoCentroid(shape);
-      places.set(code, { area, lat, lon });
+      places.set(code, { lat, lon });
     }
   }
-  return (code) => {
-    const place = places.get(code);
-    const at = (side: number): Place | null => place ? { lat: place.lat, lon: place.lon + side * Math.min(Math.sqrt(place.area) * 180 / Math.PI * 0.18, 4) / Math.max(Math.cos(place.lat * Math.PI / 180), 0.3) } : null;
-    return { name: names.of(code) ?? code, center: at(0), west: at(-1), east: at(1) };
-  };
+  return (code) => ({ name: names.of(code) ?? code, place: places.get(code) ?? null });
 }

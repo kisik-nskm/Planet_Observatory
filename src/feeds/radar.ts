@@ -21,9 +21,9 @@ const percent = (value: number): string => (value < 0.01 ? '0.01% 未満' : `${v
 
 export function trafficSet({ from, to, shares }: Traffic, country: (code: string) => Country, now: number): Omit<LayerSet, 'receivedAt'> {
   const all = [...shares].sort((a, b) => b.percent - a.percent).map(({ code, percent: value }, index): Item => {
-    const { name, east } = country(code);
+    const { name, place } = country(code);
     return {
-      layer: 'traffic', id: code, title: `${name}　${percent(value)}`, summary: `${index + 1}番目に多い`, lat: east?.lat ?? null, lon: east?.lon ?? null, at: to,
+      layer: 'traffic', id: code, title: `${name}　${percent(value)}`, summary: `${index + 1}番目に多い`, lat: place?.lat ?? null, lon: place?.lon ?? null, at: to,
       timeLabel: '集計の終わり', color: TRAFFIC_COLOR, radius: Math.min(0.4 + 0.75 * Math.sqrt(value), 5),
       comments: [{ kicker: name, text: `Cloudflare 経由の通信の ${percent(value)}` }],
       facts: [['割合', percent(value)], ['順位', `${index + 1}番目`], ['集計の始まり', moment(from, now)]], links: [],
@@ -36,15 +36,15 @@ export function trafficSet({ from, to, shares }: Traffic, country: (code: string
 
 export function dropSet({ drops }: Drops, country: (code: string) => Country, now: number): Omit<LayerSet, 'receivedAt'> {
   const sorted = [...drops].sort((a, b) => b.from - a.from);
-  const placed = ({ code, service }: Drop): boolean => !service && code !== '' && country(code).center !== null;
+  const placed = ({ code, service }: Drop): boolean => !service && code !== '' && country(code).place !== null;
   const when = ({ from, to }: Drop): string => (to === from ? `${moment(from, now)} ごろ` : `${moment(from, now)} から${to === null ? '　終わりの記録なし' : ` ${moment(to, now)} まで`}`);
   const target = ({ whole, name }: Drop): string => (whole ? '全体' : name || '名前の記載なし');
   const color = (list: Drop[]): string => DROP_COLORS[list.some(({ to }) => to === null) ? 'open' : 'ended'];
   const groups = Map.groupBy(sorted.filter(placed), ({ code }) => code);
   const points = [...groups].map(([code, list]): Item => {
-    const { name, center } = country(code);
+    const { name, place } = country(code);
     return {
-      layer: 'drop', id: code, title: `${name}　${list.length > 1 ? `${list.length}件` : target(list[0])}`, summary: when(list[0]), lat: center!.lat, lon: center!.lon, at: list[0].from,
+      layer: 'drop', id: code, title: `${name}　${list.length > 1 ? `${list.length}件` : target(list[0])}`, summary: when(list[0]), lat: place!.lat, lon: place!.lon, at: list[0].from,
       timeLabel: '最新の始まり', color: color(list), radius: 1.1,
       comments: list.map((drop) => ({ id: drop.id, kicker: name, text: `${target(drop)}の通信が急減　${when(drop)}` })),
       facts: list.flatMap((drop): [string, string][] => [
