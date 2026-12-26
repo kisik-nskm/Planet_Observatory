@@ -15,3 +15,4 @@
 | 2026-12-26 | Issue #19 宇宙線のレイヤー（調査の結果、採用しない） | [作業記録](agent-history/2026-12-26-issue-19/作業記録.md) |
 | 2026-12-26 | Issue #17 火災など地表の強い熱のレイヤー | [作業記録](agent-history/2026-12-26-issue-17/作業記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-17/外部仕様の確認.md) |
 | 2026-12-26 | Issue #58 429 のときに Retry-After の時間を待たない不具合 | [作業記録](agent-history/2026-12-26-issue-58/作業記録.md)、[不具合調査記録](agent-history/2026-12-26-issue-58/不具合調査記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-58/外部仕様の確認.md) |
+| 2026-12-26 | Issue #53 地表を触ったら自動回転を OFF にする | [作業記録](agent-history/2026-12-26-issue-53/作業記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-53/外部仕様の確認.md) |

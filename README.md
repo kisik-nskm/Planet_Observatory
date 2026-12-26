@@ -29,7 +29,7 @@
 | `src/orbits.ts`、`src/orbit.ts` | CelesTrak の規約に合わせた取得と保存、軌道の計算 |
 | `src/sound.ts` | 水中マイクの音の再生 |
 | `src/app.ts`、`src/comments.ts`、`src/hint.ts`、`src/chart.ts` | 画面の部品、吹き出し、説明のバルーン、グラフ |
-| `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/trails.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts` | 地球儀、点、太陽と星、電波の弧、漂流ブイの通った線、太陽風の流れ、オーロラの明るさの変化、拡大縮小 |
+| `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/trails.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts`、`src/touch.ts` | 地球儀、点、太陽と星、電波の弧、漂流ブイの通った線、太陽風の流れ、オーロラの明るさの変化、拡大縮小、触った操作の判定 |
 | `src/surface.ts`、`src/tiles.ts`、`src/lines.ts` | 地表の画像の月ごとの切り替えと、拡大したときの細かい画像、海岸線と国境の線 |
 | `public/surface/` | 地表の画像。月ごと（`01`〜`12`）と夜（`night`）に、4096×2048 の1枚と、細かい画像128枚 |
 | `public/_headers` | 接続できる提供元の一覧（Content-Security-Policy） |

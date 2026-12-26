@@ -189,6 +189,7 @@ export class App {
       this.#zoomIn.setAttribute('aria-disabled', String(limit === 1));
       this.#zoomOut.setAttribute('aria-disabled', String(limit === -1));
     };
+    this.#globe.onTouch = () => this.#setRotate(false);
     this.#listenZoomKeys();
     this.#comments = new Comments(stage, this.#globe, () => this.#open(), (item) => this.select(item, false));
     this.#setComments(!this.#globe.prefersStill);
