@@ -53,9 +53,10 @@ const order = (rule: string): string => `&${rule.replaceAll('"', '%22')}`;
 /**
  * NOAA の漂流ブイの CSV。無料プランの処理時間（1回10ミリ秒）に収めるため、列の名前だけを調べて、中身は読まずに渡す。
  * 提供元の案内に合わせて、同時に1つだけ問い合わせる。
+ * Cloudflare は text/csv を圧縮しないので、text/plain で渡す。
  */
 const buoys = (urls: string[]): Route => ({
-  urls, inTurn: true, keep: 20 * MINUTE, type: 'text/csv',
+  urls, inTurn: true, keep: 20 * MINUTE, type: 'text/plain',
   read: async (responses) => {
     const parts = await Promise.all(responses.map((response) => response.text()));
     if (parts.some((part) => !part.startsWith(`${COLUMNS}\n`))) throw new Error('漂流ブイの表の形式が違います');
