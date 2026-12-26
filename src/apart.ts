@@ -1,10 +1,10 @@
 import type { Shape } from './model.ts';
 
 /** 点の半径の、画面での最小と最大（ピクセル） */
-export const LEAST: Record<Shape, number> = { orb: 2.7, ring: 4.4, diamond: 2.7, target: 2.7, square: 1.5, speck: 1, arc: 2.7, triangle: 2.2, plus: 2.2 };
+export const LEAST: Record<Shape, number> = { orb: 2.7, ring: 4.4, diamond: 2.7, target: 2.7, square: 1.5, speck: 1, arc: 2.7, triangle: 2.2, plus: 2.2, drift: 1.9 };
 export const MOST = 12;
 /** 点の中心から、形の端までの長さ。半径を1とする。target は外側の輪まで含む。 */
-export const REACH: Record<Shape, number> = { orb: 1.05, ring: 1.05, diamond: 1.2, target: 1.85, square: 1.3, speck: 1.05, arc: 1.05, triangle: 1.3, plus: 1.15 };
+export const REACH: Record<Shape, number> = { orb: 1.05, ring: 1.05, diamond: 1.2, target: 1.85, square: 1.3, speck: 1.05, arc: 1.05, triangle: 1.3, plus: 1.15, drift: 1.2 };
 /** 選んだ点に付ける輪の、外側の端 */
 export const CHOSEN_REACH = 2.2;
 

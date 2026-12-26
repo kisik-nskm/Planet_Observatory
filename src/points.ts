@@ -7,7 +7,7 @@ const GLOBE = 100;
 const EASE = 120;
 /** 点か見る向きが変わってから、重ならない位置を計算し続けるコマの数。その後は、次に変わるまで動かさない。 */
 const BUSY = 60;
-const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0, triangle: 6, plus: 7 };
+const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0, triangle: 6, plus: 7, drift: 8 };
 
 /** 色の文字列から赤・緑・青の値を求める。同じ色は計算し直さない。 */
 const known = new Map<string, [number, number, number]>();
@@ -104,13 +104,14 @@ const fragmentShader = /* glsl */ `
     if (r > REACH) discard;
     float soft = max(fwidth(at.x), 0.02) * 1.2;
     bool ring = vShape > 0.5 && vShape < 1.5;
-    bool diamond = vShape > 1.5 && vShape < 2.5;
+    bool drift = vShape > 7.5;
+    bool diamond = drift || vShape > 1.5 && vShape < 2.5;
     bool target = vShape > 2.5 && vShape < 3.5;
     bool square = vShape > 3.5 && vShape < 4.5;
     bool speck = vShape > 4.5 && vShape < 5.5;
     bool triangle = vShape > 5.5 && vShape < 6.5;
-    bool plus = vShape > 6.5;
-    bool plain = square || speck || triangle || plus;
+    bool plus = vShape > 6.5 && vShape < 7.5;
+    bool plain = square || speck || triangle || plus || drift;
 
     float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : square ? max(abs(at.x), abs(at.y)) * 1.12
       : triangle ? max(abs(at.x) * 0.866 + at.y * 0.5, -at.y) * 1.55
@@ -143,7 +144,7 @@ const fragmentShader = /* glsl */ `
     vec3 glow = mix(color, vec3(1.0), 0.18 * vGlow);
     vec3 lit = face * body + glow * (halo + line) + vec3(mark);
     float alpha = clamp(body + shade + halo * 0.45 + line + mark, 0.0, 1.0);
-    // 人工衛星は数が多いので、ほかのレイヤーの点より暗くする。三角と十字も、球の点より目立たないように少し暗くする。選んだ点と、吹き出しを出した点は元の明るさにする。
+    // 人工衛星は数が多いので、ほかのレイヤーの点より暗くする。三角と十字と漂流ブイのひし形も、球の点より目立たないように少し暗くする。選んだ点と、吹き出しを出した点は元の明るさにする。
     float calm = plain ? mix(square || speck ? 0.58 : 0.8, 1.0, max(vGlow, vChosen)) : 1.0;
     gl_FragColor = vec4(lit, alpha) * vShow * calm;
   }
