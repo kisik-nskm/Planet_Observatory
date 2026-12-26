@@ -1,4 +1,4 @@
-// 10の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 11の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
 // 使い方： npm run check:sources
 //
 // Cloudflare Radar は API トークンが要るため、ここでは調べない。
@@ -15,11 +15,13 @@ import { sondeItem } from '../src/feeds/sonde.ts';
 import { SPACE_PATHS, parseSpace, xrayGrade } from '../src/feeds/space.ts';
 import { DETECTIONS_URL, FEEDS_URL, parseMics } from '../src/feeds/orca.ts';
 import { lookupUrl, parseEdit, parsePlaces } from '../src/feeds/wiki.ts';
+import { gather } from '../src/fires.ts';
 import { gkgUrl, parseGkg } from '../src/gdelt.ts';
 import { MqttConnection } from '../src/mqtt.ts';
 import { locate } from '../src/orbit.ts';
 import { extractAac, latestUrl, pieceUrl } from '../src/sound.ts';
 import { gunzip, unzipSingle } from '../src/unpack.ts';
+import worker from '../worker/index.ts';
 
 const HEADERS = { 'User-Agent': 'source-check/1.0', Origin: 'https://app.example.workers.dev' }; // 架空の配信元
 const LISTEN = 15_000;
@@ -148,7 +150,21 @@ async function crossref() {
   return { 論文: papers.length, 国の分かる論文: known.length, 国の数: new Set(known.flatMap(({ countries }) => countries)).size, 新しさ: minutesAgo(papers.map(({ at }) => at)) };
 }
 
-const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, gdelt, wikimedia, osm, crossref };
+/** ブラウザーから直接は読めないため、Worker のプログラムを通して調べる。 */
+async function firms() {
+  const files = await Promise.all(['noaa20', 'noaa21'].map(async (name) => {
+    const response = await worker.fetch(new Request(`https://app.example.workers.dev/api/firms/${name}`), { RADAR_TOKEN: '' });
+    const file = await response.text();
+    received.push(`${response.status} ${file.length.toLocaleString('ja-JP')}バイト firms.modaps.eosdis.nasa.gov`);
+    check(response.ok, `${response.status} ${name}`);
+    return file;
+  }));
+  const cells = gather(files, Date.now() - 24 * 3_600_000);
+  check(cells.length > 0, '24時間以内の検出を読めない');
+  return { 場所: cells.length, 検出: cells.reduce((sum, { count }) => sum + count, 0), 新しさ: minutesAgo(cells.map(({ last }) => last)) };
+}
+
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, gdelt, wikimedia, osm, crossref, firms };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];

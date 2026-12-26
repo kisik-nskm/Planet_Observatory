@@ -476,7 +476,7 @@ export class GlobeView {
     let spot = this.#spots.get(item);
     if (!spot) {
       spot = {
-        key: this.#key(item), color: item.color, shape: item.orbit?.kind === 'debris' ? 'speck' : layerInfo(item.layer).shape, shares: item.shares, chosen: false,
+        key: this.#key(item), color: item.color, shape: item.orbit?.kind === 'debris' ? 'speck' : layerInfo(item.layer).shape, shares: item.shares, least: item.least, chosen: false,
         apart: layerInfo(item.layer).mode === 'humanity', shift: { x: 0, y: 0 },
         position: this.#globe.getCoords(item.lat!, item.lon!, this.#altitude(item)),
         radius: item.altitudeKm === undefined ? 100 * item.radius * Math.PI / 180 : 0.9,

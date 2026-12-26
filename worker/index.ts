@@ -49,13 +49,36 @@ const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosnif
 const reply = (body: string, status: number, more: Record<string, string> = {}): Response =>
   new Response(body, { status, headers: { ...HEADERS, 'Content-Type': 'application/json; charset=utf-8', ...more } });
 
+/** NASA FIRMS の、直近24時間の全世界のファイル。ブラウザーから直接は読めないため、代わりに取得する。 */
+const FIRMS: Record<string, string> = {
+  '/api/firms/noaa20': 'https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-20-viirs-c2/csv/J1_VIIRS_C2_Global_24h.csv',
+  '/api/firms/noaa21': 'https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-21-viirs-c2/csv/J2_VIIRS_C2_Global_24h.csv',
+};
+
+/** 1ファイル約3MBで、読み取ると無料プランの CPU 時間を超えるため、中身に触れずに流す。 */
+async function passFires(pathname: string): Promise<Response> {
+  try {
+    const cf = { cacheEverything: true, cacheTtlByStatus: { '200-299': 10 * 60, '300-599': 0 } };
+    const response = await fetch(FIRMS[pathname], { signal: AbortSignal.timeout(50_000), cf } as RequestInit);
+    if (response.status === 429) return reply('{}', 429, { 'Retry-After': response.headers.get('retry-after') ?? '300' });
+    if (!response.ok) throw new Error(`FIRMS が ${response.status} を返しました`);
+    // text/csv は Cloudflare が自動で圧縮する種類に入っていないため、text/plain で返す。
+    return new Response(response.body, { headers: { ...HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
+  } catch (error) {
+    console.error(pathname, error instanceof Error ? error.message : '失敗');
+    return reply('{}', 502);
+  }
+}
+
 export default {
   /** 静的ファイルに無いアドレスだけが、ここへ来る。 */
   async fetch(incoming: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(incoming.url);
     const route = Object.hasOwn(ROUTES, pathname) ? ROUTES[pathname] : undefined;
-    if (!route) return new Response(null, { status: 404, headers: HEADERS });
+    const fires = Object.hasOwn(FIRMS, pathname);
+    if (!route && !fires) return new Response(null, { status: 404, headers: HEADERS });
     if (incoming.method !== 'GET') return reply('{}', 405, { Allow: 'GET' });
+    if (!route) return passFires(pathname);
     const saved = kept.get(pathname);
     if (saved && Date.now() < saved.until) return reply(saved.body, 200);
     try {

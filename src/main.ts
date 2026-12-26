@@ -2,6 +2,7 @@ import type { Topology } from 'topojson-specification';
 import world from 'world-atlas/countries-50m.json';
 import { App } from './app.ts';
 import { AuroraFeed } from './feeds/aurora.ts';
+import { fireSource } from './feeds/fire.ts';
 import { NewsFeed } from './feeds/news.ts';
 import { OrcaFeed } from './feeds/orca.ts';
 import { OsmFeed } from './feeds/osm.ts';
@@ -45,6 +46,7 @@ const hub = new Hub((changed) => ({
   satellite: satellite = new SatelliteFeed(changed('satellite'), country),
   radio: new RadioFeed(changed('radio'), country),
   orca: new OrcaFeed(changed('orca')),
+  fire: new SetFeed(changed('fire'), fireSource(country)),
   news: new NewsFeed(changed('news')),
   wiki: wiki = new WikiFeed(changed('wiki')),
   osm: new OsmFeed(changed('osm'), country),

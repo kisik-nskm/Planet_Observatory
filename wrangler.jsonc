@@ -1,7 +1,7 @@
 {
   "name": "planet-observatory",
   "compatibility_date": "2026-10-23",
-  // 静的ファイルに無いアドレスだけで動く。Cloudflare Radar の取得に使う。
+  // 静的ファイルに無いアドレスだけで動く。Cloudflare Radar と NASA FIRMS の取得に使う。
   "main": "worker/index.ts",
   "assets": { "directory": "./dist" },
   "workers_dev": true,

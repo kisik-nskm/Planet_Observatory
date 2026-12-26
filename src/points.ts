@@ -31,6 +31,8 @@ export interface Light {
   shares?: { color: string; count: number }[];
   /** 点の半径（地球の半径を100とする長さ） */
   radius: number;
+  /** 画面での半径の最小（ピクセル）。無いときは、形ごとの値を使う。 */
+  least?: number;
   chosen: boolean;
   /** ほかの点と重ならないように動かす点 */
   apart: boolean;
@@ -204,12 +206,12 @@ export class Lights {
     const far = camera.position.length();
     const first = this.#goals.size === 0;
     const dots: Dot[] = [];
-    for (const { key, apart, position, shape, radius, chosen } of this.#lights) {
+    for (const { key, apart, position, shape, radius, least, chosen } of this.#lights) {
       if (!apart) continue;
       const spot = this.#spot.set(position.x, position.y, position.z);
       // 地球の裏側と縁の近くの点は選べないので、計算に入れない。
       if (spot.dot(camera.position) / (spot.length() * far) < GLOBE / far + 0.1) { this.#goals.delete(key); continue; }
-      const size = Math.min(Math.max(radius * pixel / spot.distanceTo(camera.position), LEAST[shape]), MOST) * (1 + (this.#glow.get(key) ?? 0) * 1.15) * (chosen ? 1.35 : 1);
+      const size = Math.min(Math.max(radius * pixel / spot.distanceTo(camera.position), least ?? LEAST[shape]), MOST) * (1 + (this.#glow.get(key) ?? 0) * 1.15) * (chosen ? 1.35 : 1);
       spot.applyMatrix4(view);
       const { dx, dy } = this.#goals.get(key) ?? { dx: 0, dy: 0 };
       const dot = { x: (spot.x + 1) / 2 * width, y: (1 - spot.y) / 2 * height, half: size * (chosen ? CHOSEN_REACH : REACH[shape]), dx, dy };
@@ -248,7 +250,7 @@ export class Lights {
       const total = shares.reduce((sum, share) => sum + share.count, 0);
       const colors = [0, 1, 2].map((index) => shares[index]?.color ?? light.color);
       data.position.set([light.position.x, light.position.y, light.position.z], at * 3);
-      data.aShift.set([light.shift.x, light.shift.y, LEAST[light.shape]], at * 3);
+      data.aShift.set([light.shift.x, light.shift.y, light.least ?? LEAST[light.shape]], at * 3);
       const next = light.next ?? light.position;
       data.aNext.set([next.x, next.y, next.z], at * 3);
       [data.aColor, data.aSecond, data.aThird].forEach((array, index) => array.set(channels(colors[index]), at * 3));

@@ -6,7 +6,7 @@ import type { Article } from './news.ts';
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
 export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'orca' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';
@@ -43,6 +43,8 @@ export interface Item {
   color: string;
   /** 点の半径（度） */
   radius: number;
+  /** 画面での半径の最小（ピクセル）。無いときは、形ごとの値を使う。 */
+  least?: number;
   altitudeKm?: number;
   depthKm?: number;
   magnitude?: number;
@@ -178,6 +180,14 @@ export const LAYERS: LayerInfo[] = [
     traffic: '通信量は、再生中だけ1時間に約64MB。',
   },
   {
+    id: 'fire', mode: 'earth', name: '火災など地表の強い熱', shape: 'triangle', tab: '強い熱', kind: '自動検出', unit: 'か所',
+    source: 'NASA FIRMS', sourceUrl: 'https://firms.modaps.eosdis.nasa.gov/',
+    license: '自由に利用可（出典と免責事項を示す）', licenseUrl: 'https://www.earthdata.nasa.gov/data/projects/lance/disclaimer',
+    intervalText: '30分ごと',
+    about: '過去24時間に、人工衛星 NOAA-20 と NOAA-21 が地表の強い熱を自動で検出した場所です。火災とは限りません。火山、工場、ガスを燃やす炎なども含みます。観測から表示まで約3時間かかり、雲の下の熱は検出できません。防災には使えません。',
+    traffic: '通信量は1時間に約3MB。',
+  },
+  {
     id: 'news', mode: 'humanity', name: '世界の報道', shape: 'ring', tab: '報道', kind: '機械分類', unit: '件',
     source: 'GDELT', sourceUrl: 'https://www.gdeltproject.org/',
     license: '出典を示せば自由に利用可', licenseUrl: 'https://www.gdeltproject.org/about.html',
@@ -233,6 +243,7 @@ export const depthColor = (km: number): string =>
 
 export const WIKI_COLOR = '#f2e38b';
 export const OSM_COLOR = '#8fe08f';
+export const FIRE_COLOR = '#ff6a2b';
 export const PAPER_COLOR = '#c9b2ff';
 export const TRAFFIC_COLOR = '#6fbdf5';
 export const DROP_COLORS = { open: '#ff7d5c', ended: '#c7a49a' };
