@@ -12,7 +12,7 @@ import { locate } from './orbit.ts';
 import { SeaSound } from './sound.ts';
 import { OTHER, TONES, byKeyword, newsItems, siteName, toneCounts, toneIndex, toneText, type Article } from './news.ts';
 import {
-  BUOY_COLORS, BUOY_UNKNOWN, DEPTH_COLORS, LAYERS, DROP_COLORS, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
+  BUOY_COLORS, BUOY_UNKNOWN, DEPTH_COLORS, LAYERS, DROP_COLORS, FIRE_COLOR, PAPER_COLOR, RECENT_EDITS, OSM_COLOR, SONDE_COLORS, TRAFFIC_COLOR, WIKI_COLOR, layerInfo,
   type Aurora, type Item, type LayerId, type LayerInfo, type LayerSet, type LayerState, type Mode, type Month, type Shape, type Spot,
 } from './model.ts';
 import { clock, elapsed, fullClock, monthOf, stamp } from './time.ts';
@@ -83,7 +83,7 @@ function patch(parent: Element, fresh: Element[]): void {
 const LIST_LIMIT = 50;
 const NO_TRAIL: Spot[] = [];
 /** 1回の受信ごとに一覧が入れ替わるレイヤー */
-const SETS = new Set<LayerId>(['paper', 'traffic', 'drop']);
+const SETS = new Set<LayerId>(['fire', 'paper', 'traffic', 'drop']);
 /** 押し続けたときに、続けて変え始めるまでの時間と、1段階ごとの間隔（ミリ秒） */
 const [HOLD, REPEAT] = [400, 200];
 
@@ -154,7 +154,7 @@ export class App {
         this.#panelHead('レイヤー', 'layers'),
         this.#layersPanel,
         h('div', { class: 'panel-foot' },
-          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar と漂流ブイだけは、このサイトのサーバーが代わりに取得します。',
+          hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar、漂流ブイ、NASA FIRMS だけは、このサイトのサーバーが代わりに取得します。',
             h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い')))),
       h('div', { class: 'controls', role: 'group', 'aria-label': '地球儀の操作' },
         this.#rotate,
@@ -640,6 +640,7 @@ export class App {
       case 'radio': return rows(RADIO_COLORS.map(({ color, name }) => [color, name]));
       case 'orca': return rows([[ORCA_COLOR, '水中マイクの場所']]);
       case 'buoy': return rows([...BUOY_COLORS.map(({ color, name }): [string, string] => [color, name]), [BUOY_UNKNOWN, '水温なし']]);
+      case 'fire': return rows([[FIRE_COLOR, '強い熱（火災とは限らない。大きさは回数）']]);
       case 'news': return rows(TONES.map(({ color, name }) => [color, name]));
       case 'wiki': return rows([[WIKI_COLOR, '編集された記事の場所']]);
       case 'osm': return rows([[OSM_COLOR, '編集された範囲の中心']]);
@@ -694,7 +695,7 @@ export class App {
       h('h3', {}, left.title),
       h('ul', { class: 'tally' }, ...left.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
     const scope = this.#scope(id);
     return [status, ...scope ? [scope] : [], ...section(placedTitle, placed), ...tally, ...id === 'drop' ? section('地図に出していないもの', unplaced, '件') : section('場所のない記事', unplaced)];
   }
@@ -895,6 +896,7 @@ export class App {
       h('p', {}, 'OpenStreetMap のファイルと Orcasound の音は Amazon のサーバーから届くため、お使いの IP アドレスは Amazon にも伝わります。'),
       h('p', {}, '「Cloudflare 経由の通信」と「インターネット通信量の急減」は、このサイトのサーバーが Cloudflare Radar から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '「漂流ブイ」は、このサイトのサーバーが NOAA OSMC から代わりに取得して、お使いのブラウザーへ渡します。'),
+      h('p', {}, '「火災など地表の強い熱」は、このサイトのサーバーが NASA FIRMS から代わりに取得して、お使いのブラウザーへ渡します。'),
       h('p', {}, '設定や閲覧の記録は保存しません。受信したデータは、画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元への通信を減らすため、お使いのブラウザーに残します。'),
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},

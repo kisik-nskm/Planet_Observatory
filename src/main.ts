@@ -3,6 +3,7 @@ import world from 'world-atlas/countries-50m.json';
 import { App } from './app.ts';
 import { AuroraFeed } from './feeds/aurora.ts';
 import { BuoyFeed } from './feeds/buoy.ts';
+import { fireSource } from './feeds/fire.ts';
 import { NewsFeed } from './feeds/news.ts';
 import { OrcaFeed } from './feeds/orca.ts';
 import { OsmFeed } from './feeds/osm.ts';
@@ -51,6 +52,7 @@ const hub = new Hub((changed) => ({
   radio: new RadioFeed(changed('radio'), country),
   orca: new OrcaFeed(changed('orca')),
   buoy: buoy = new BuoyFeed(changed('buoy')),
+  fire: new SetFeed(changed('fire'), fireSource(country)),
   news: new NewsFeed(changed('news')),
   wiki: wiki = new WikiFeed(changed('wiki')),
   osm: new OsmFeed(changed('osm'), country),
