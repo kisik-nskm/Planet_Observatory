@@ -18,3 +18,4 @@
 | 2026-12-26 | Issue #53 地表を触ったら自動回転を OFF にする | [作業記録](agent-history/2026-12-26-issue-53/作業記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-53/外部仕様の確認.md) |
 | 2026-12-26 | Issue #18 人工衛星からの電波の受信のレイヤー | [作業記録](agent-history/2026-12-26-issue-18/作業記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-18/外部仕様の確認.md) |
 | 2026-12-26 | Issue #4 世界の報道の英語の見出しを日本語で表示する | [作業記録](agent-history/2026-12-26-issue-4/作業記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-4/外部仕様の確認.md) |
+| 2026-12-26 | Issue #68 Worker が SatNOGS から取得した値を使い回せない不具合 | [作業記録](agent-history/2026-12-26-issue-68/作業記録.md)、[不具合調査記録](agent-history/2026-12-26-issue-68/不具合調査記録.md)、[外部仕様の確認](agent-history/2026-12-26-issue-68/外部仕様の確認.md) |
