@@ -7,7 +7,7 @@ import { nextPage, readReceptions, satnogsUrl } from '../worker/satnogs.ts';
 
 // 下の値はすべて、試験のために作ったもの。提供元には接続しない。
 
-afterEach(() => mock.restoreAll());
+afterEach(() => { mock.restoreAll(); mock.timers.reset(); });
 
 const PICTURE = 'https://s3.eu-central-1.wasabisys.com/satnogs-network/data_obs/example.png';
 /** 1日に15.2回まわる（高度は約500km）、試験用の軌道の要素。使うのは53〜63文字目だけ。 */
@@ -106,4 +106,66 @@ test('Worker は、30分の区切りごとに続きのページまで取得し�
   assert.equal((await get('/api/satnogs/2')).status, 200); // 12:20 に取得した区切り
   assert.equal((await get('/api/satnogs/3')).status, 502);
   assert.ok(logs.length === 1 && !logs[0].includes('DETAIL'));
+});
+
+/** 試験用の KV。別々に動く Worker の代わりに、worker/index.ts を2回読み込んで使う。 */
+function store() {
+  const values = new Map<string, { value: string; metadata: unknown; ttl: number }>();
+  const waiting: Promise<unknown>[] = [];
+  return {
+    values, waiting, context: { waitUntil: (each: Promise<unknown>) => { waiting.push(each); } },
+    kv: {
+      getWithMetadata: async (key: string) => values.get(key) ?? { value: null, metadata: null },
+      put: async (key: string, value: string, { expirationTtl, metadata }: { expirationTtl: number; metadata: unknown }) => { values.set(key, { value, metadata, ttl: expirationTtl }); },
+    },
+  };
+}
+const another = async (name: string): Promise<typeof worker> => (await import(`../worker/index.ts?${name}`)).default;
+const NOON = Date.parse('2026-12-27T12:10:00Z');
+const ask = (path = '/api/satnogs/0') => new Request(`https://example.com${path}`);
+
+test('別に動いた Worker とも SatNOGS の値を共有し、最初の取得から20分で取得し直す', async () => {
+  mock.timers.enable({ apis: ['Date'], now: NOON });
+  const get = mock.method(globalThis, 'fetch', async () => Response.json([base]));
+  const { kv, context, values, waiting } = store();
+  const [a, b] = [await another('share-a'), await another('share-b')];
+  const first = await (await a.fetch(ask(), { RADAR_TOKEN: '', KEPT: kv }, context)).text();
+  await Promise.all(waiting);
+  assert.deepEqual([...values.values()].map(({ value, ttl }) => [value, ttl]), [[first, 20 * 60]]);
+  assert.ok(!/EXAMPLE-|35\.68|139\.76|15\.2/.test(JSON.stringify([...values])));
+
+  mock.timers.setTime(NOON + 15 * 60_000);
+  const second = await b.fetch(ask(), { RADAR_TOKEN: '', KEPT: kv }, context);
+  assert.deepEqual([await second.text(), second.headers.get('cache-control'), get.mock.callCount()], [first, 'no-store', 1]);
+  // b が受け取ったのは15分後でも、期限は最初の取得から数える。KV に古い値が残っていても使わない。
+  mock.timers.setTime(NOON + 20 * 60_000 - 1);
+  await b.fetch(ask('/api/satnogs/0'), { RADAR_TOKEN: '', KEPT: kv }, context);
+  assert.equal(get.mock.callCount(), 1);
+  mock.timers.setTime(NOON + 20 * 60_000);
+  await b.fetch(ask('/api/satnogs/1'), { RADAR_TOKEN: '', KEPT: kv }, context);
+  assert.equal(get.mock.callCount(), 2);
+});
+
+test('KV を読めないときも書けないときも、SatNOGS から取得して渡す', async () => {
+  mock.method(globalThis, 'fetch', async () => Response.json([base]));
+  const logs = mock.method(console, 'error', () => {});
+  const { context, waiting } = store();
+  const broken = async (): Promise<never> => { throw new Error('KV の上限'); };
+  const answer = await (await another('broken')).fetch(ask(), { RADAR_TOKEN: '', KEPT: { getWithMetadata: broken, put: broken } }, context);
+  await Promise.all(waiting);
+  assert.deepEqual([answer.status, (await answer.json() as { receptions: unknown[] }).receptions.length, logs.mock.callCount()], [200, 1, 2]);
+});
+
+test('取得の失敗と、SatNOGS のほかの値は、KV に残さない', async () => {
+  let status = 429;
+  mock.method(globalThis, 'fetch', async (url: string) => (url.includes('satnogs') ? new Response('', { status }) : new Response('platform_code,time,latitude,longitude,sst\n')));
+  mock.method(console, 'error', () => {});
+  const { kv, context, values } = store();
+  const one = await another('failed');
+  const get = async (path: string) => (await one.fetch(ask(path), { RADAR_TOKEN: '', KEPT: kv }, context)).status;
+  assert.equal(await get('/api/satnogs/0'), 429);
+  status = 500;
+  assert.equal(await get('/api/satnogs/0'), 502);
+  assert.equal(await get('/api/buoys'), 200);
+  assert.equal(values.size, 0);
 });

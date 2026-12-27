@@ -1,8 +1,14 @@
 import { SLICE, SLICES, nextPage, readReceptions, satnogsUrl } from './satnogs.ts';
 
-interface Env { RADAR_TOKEN: string }
-/** urls は順に1つずつ、または同時に取得する。next は、応答に続きのページがあれば、そのアドレスを返す。key は、残した値を見分ける名前（無いときは要求のパス）。read は、応答を画面へ渡す文字にする。 */
-interface Route { urls: string[]; token?: boolean; inTurn?: boolean; next?: (response: Response) => string | null; key?: string; keep: number; type: string; read: (responses: Response[]) => Promise<string> }
+/** Workers KV。どこで動いた Worker からも読める。 */
+interface Store {
+  getWithMetadata(key: string): Promise<{ value: string | null; metadata: unknown }>;
+  put(key: string, value: string, options: { expirationTtl: number; metadata: { until: number } }): Promise<void>;
+}
+interface Env { RADAR_TOKEN: string; KEPT?: Store }
+interface Context { waitUntil(promise: Promise<unknown>): void }
+/** urls は順に1つずつ、または同時に取得する。next は、応答に続きのページがあれば、そのアドレスを返す。key は、残した値を見分ける名前（無いときは要求のパス）。shared は、残した値をほかの場所で動いた Worker とも共有する。read は、応答を画面へ渡す文字にする。 */
+interface Route { urls: string[]; token?: boolean; inTurn?: boolean; next?: (response: Response) => string | null; key?: string; shared?: boolean; keep: number; type: string; read: (responses: Response[]) => Promise<string> }
 
 const RADAR = 'https://api.cloudflare.com/client/v4/radar';
 const MINUTE = 60_000;
@@ -84,7 +90,7 @@ const PAGES = 6;
 function satnogs(back: number): Route {
   const url = satnogsUrl(Date.now() - back * SLICE);
   return {
-    urls: [url], next: (response) => nextPage(response.headers.get('link')), key: url, keep: 20 * MINUTE, type: 'application/json',
+    urls: [url], next: (response) => nextPage(response.headers.get('link')), key: url, shared: true, keep: 20 * MINUTE, type: 'application/json',
     read: async (responses) => {
       if (nextPage(responses.at(-1)!.headers.get('link'))) throw new Error('受信の記録が多すぎます');
       return JSON.stringify(readReceptions(await Promise.all(responses.map((response) => response.json() as Promise<any[]>))));
@@ -119,6 +125,20 @@ function keep(name: string, until: number, body: string): void {
   for (const [key, each] of kept) if (each.until <= Date.now()) kept.delete(key);
   kept.set(name, { until, body });
 }
+const fault = (name: string, error: unknown): void => console.error(name, error instanceof Error ? error.message : '失敗');
+/** メモリーの値は、別に動いた Worker からは見えない。共有する値は、画面へ渡す文字だけを KV にも残す。KV を使えないときは、提供元から取得する。 */
+async function recall(store: Store, name: string): Promise<string | null> {
+  try {
+    const { value, metadata } = await store.getWithMetadata(name);
+    const until = (metadata as { until?: number } | null)?.until ?? 0;
+    if (value === null || until <= Date.now()) return null;
+    keep(name, until, value);
+    return value;
+  } catch (error) {
+    fault('KV の読み取り', error);
+    return null;
+  }
+}
 
 const HEADERS = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Robots-Tag': 'noindex', 'Content-Security-Policy': "default-src 'none'" };
 const reply = (body: string, status: number, type = 'application/json', more: Record<string, string> = {}): Response =>
@@ -140,14 +160,14 @@ async function passFires(pathname: string): Promise<Response> {
     // text/csv は Cloudflare が自動で圧縮する種類に入っていないため、text/plain で返す。
     return new Response(response.body, { headers: { ...HEADERS, 'Content-Type': 'text/plain; charset=utf-8' } });
   } catch (error) {
-    console.error(pathname, error instanceof Error ? error.message : '失敗');
+    fault(pathname, error);
     return reply('{}', 502);
   }
 }
 
 export default {
   /** 静的ファイルに無いアドレスだけが、ここへ来る。 */
-  async fetch(incoming: Request, env: Env): Promise<Response> {
+  async fetch(incoming: Request, env: Env, context?: Context): Promise<Response> {
     const { pathname } = new URL(incoming.url);
     const route = routeOf(pathname);
     const fires = Object.hasOwn(FIRMS, pathname);
@@ -157,6 +177,9 @@ export default {
     const name = route.key ?? pathname;
     const saved = kept.get(name);
     if (saved && Date.now() < saved.until) return reply(saved.body, 200, route.type);
+    const store = route.shared ? env.KEPT : undefined;
+    const shared = store ? await recall(store, name) : null;
+    if (shared !== null) return reply(shared, 200, route.type);
     try {
       const responses = await ask(route, env.RADAR_TOKEN);
       const busy = responses.find(({ status }) => status === 429);
@@ -164,10 +187,12 @@ export default {
       const failed = responses.find(({ ok }) => !ok);
       if (failed) throw new Error(`提供元が ${failed.status} を返しました`);
       const body = await route.read(responses);
-      keep(name, Date.now() + route.keep, body);
+      const until = Date.now() + route.keep;
+      keep(name, until, body);
+      if (store) context?.waitUntil(store.put(name, body, { expirationTtl: route.keep / 1000, metadata: { until } }).catch((error) => fault('KV への書き込み', error)));
       return reply(body, 200, route.type);
     } catch (error) {
-      console.error(pathname, error instanceof Error ? error.message : '失敗');
+      fault(pathname, error);
       return reply('{}', 502);
     }
   },
