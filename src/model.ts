@@ -1,3 +1,4 @@
+import { AREA_LAYERS } from './areas.ts';
 import type { Mic } from './feeds/orca.ts';
 import type { Orbit } from './feeds/satellite.ts';
 import type { SpaceWeather } from './feeds/space.ts';
@@ -5,8 +6,8 @@ import type { Article } from './news.ts';
 
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
-export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus' | 'drift' | 'dish';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'signal' | 'orca' | 'buoy' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop';
+export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus' | 'drift' | 'dish' | 'disc' | 'block';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'signal' | 'orca' | 'buoy' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop' | 'velo' | 'ship' | 'train';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';
@@ -57,6 +58,8 @@ export interface Item {
   radius: number;
   /** 画面での半径の最小（ピクセル）。無いときは、形ごとの値を使う。 */
   least?: number;
+  /** 地域のレイヤーの一覧に並べる順。大きいほど上。これがある点は、重なっていてもずらさない。 */
+  weight?: number;
   altitudeKm?: number;
   depthKm?: number;
   magnitude?: number;
@@ -99,6 +102,10 @@ export interface LayerSet {
   items: Item[];
   /** 一覧が何のうちの何件かの説明 */
   scope?: string;
+  /** いちばん新しい観測の時刻。受信の時刻より大きく遅れるものに使う。 */
+  observed?: number;
+  /** 一覧の上に出す合計。名前、値、単位。 */
+  numbers?: [string, string, string][];
   tally?: LayerState['tally'];
 }
 
@@ -271,7 +278,7 @@ export const LAYERS: LayerInfo[] = [
 /** Wikipedia と OpenStreetMap の編集を、点と一覧に出す長さ */
 export const RECENT_EDITS = 10 * 60_000;
 
-export const layerInfo = (id: LayerId): LayerInfo => LAYERS.find((layer) => layer.id === id)!;
+export const layerInfo = (id: LayerId): LayerInfo => (LAYERS.find((layer) => layer.id === id) ?? AREA_LAYERS.find((layer) => layer.id === id))!;
 
 export const DEPTH_COLORS = { shallow: '#ffd166', middle: '#f0824a', deep: '#b79cf2' };
 export const depthColor = (km: number): string =>

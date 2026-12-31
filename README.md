@@ -9,12 +9,14 @@
 |---|---|
 | 自然科学編（Earth Observatory） | 気象観測用風船、地震、オーロラ予測、太陽風・地磁気・フレア、人工衛星とデブリ、微弱な短波の電波、人工衛星からの電波の受信、シャチの声、漂流ブイ、火災など地表の強い熱 |
 | 社会科学編（Humanity Observatory） | 世界の報道、Wikipedia の編集、OpenStreetMap の編集、Crossref の新着論文、Cloudflare 経由の通信、インターネット通信量の急減 |
+| 社会科学編の「地域のレイヤー」（1つだけ選ぶ） | パリのレンタサイクル、フィンランド周辺の船と列車 |
 
 ## しくみ
 
 - Cloudflare Workers の静的アセット配信で、ファイルを配信します。データベースは使いません。
 - データは、閲覧者のブラウザーが提供元から直接取得します。Cloudflare Radar は API トークンが要るため、漂流ブイ、NASA FIRMS、SatNOGS は提供元がブラウザーからの直接の取得を許可していないため、Worker のプログラム（`worker/index.ts`）が代わりに取得します。同じ値は、通信の割合、漂流ブイ、SatNOGS で20分、通信量の急減で5分の間、取得し直しません。漂流ブイと NASA FIRMS の表は、無料プランの処理時間（1回10ミリ秒）に収めるため、Worker では中身を読まずに渡し、ブラウザーが読み取ります。SatNOGS だけは Worker で読み取り、受信局の名前・番号・観測者・設定・細かい位置と、軌道の要素を除いてから渡します。受信局の位置は、緯度経度1度の升目の中心にします。
 - 表示中の観測モードで ON になっているレイヤーだけを取得し、画面を隠すと20秒後に止めます。
+- 地域のレイヤーは、選んでいる間だけ取得します。選ぶとその地域へズームし、道・川・地名の地図を重ねます。地図は、このサイトから配信するファイル（`public/map/`）を、画面とは別のスレッドで画像にして、地球儀の表面に貼ります。
 - 受信した記録は、最大60分（地震は2時間）をメモリーに持ちます。画面を閉じると消えます。人工衛星の軌道のデータだけは、提供元の規約に合わせて取得を減らすため、ブラウザーの Cache API に残します。設定や閲覧の記録は保存しません。
 - 失敗したときは、間隔を延ばしながら取得し直します（5秒から最大10分。429 と 503 では `Retry-After` に従います）。CelesTrak だけは自動で取得し直さず、次の更新まで（500 と 503 では15分）、画面の「再試行」も受け付けません。
 - 人工衛星の位置は、軌道のデータから [satellite.js](https://github.com/shashwatak/satellite-js)（SGP4、MIT）で計算します。
@@ -34,6 +36,9 @@
 | `src/app.ts`、`src/comments.ts`、`src/hint.ts`、`src/chart.ts` | 画面の部品、吹き出し、説明のバルーン、グラフ |
 | `src/globe.ts`、`src/points.ts`、`src/sky.ts`、`src/arcs.ts`、`src/trails.ts`、`src/flow.ts`、`src/pulse.ts`、`src/zoom.ts`、`src/touch.ts` | 地球儀、点、太陽と星、電波の弧、漂流ブイの通った線、太陽風の流れ、オーロラの明るさの変化、拡大縮小、触った操作の判定 |
 | `src/surface.ts`、`src/tiles.ts`、`src/lines.ts` | 地表の画像の月ごとの切り替えと、拡大したときの細かい画像、海岸線と国境の線 |
+| `src/areas.ts`、`src/feeds/areas.ts`、`src/flight.ts` | 地域のレイヤーの一覧、取得と読み取り、ズームの動き |
+| `src/streets.ts`、`src/streets.worker.ts`、`src/mercator.ts`、`src/assets/maps.json` | 地域を選んだときの地図の取得と描画、地図の番号と緯度経度の対応、地域ごとの段階と範囲 |
+| `public/map/` | 地域の地図。地域と段階ごとのフォルダに、Mapbox Vector Tile を gzip で圧縮したもの |
 | `public/surface/` | 地表の画像。月ごと（`01`〜`12`）と夜（`night`）に、4096×2048 の1枚と、細かい画像128枚 |
 | `public/_headers` | 接続できる提供元の一覧（Content-Security-Policy） |
 
@@ -59,10 +64,14 @@ Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref
 | Crossref の新着論文 | [Crossref](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) `api.crossref.org/works`（所属先のある学術誌の論文、新しく登録された200件） | 10分 | [書誌の情報は制限なく再利用できる。要旨は著作権の対象](https://www.crossref.org/documentation/retrieve-metadata/) | [検索は同時に1つ、1秒に1回まで](https://www.crossref.org/documentation/retrieve-metadata/rest-api/access-and-authentication/)。要旨は取得しない |
 | Cloudflare 経由の通信 | [Cloudflare Radar](https://radar.cloudflare.com/) `netflows/top/locations`（過去24時間） | 30分 | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)（非商用） | 1回に200か国・地域まで。[5分に1,200回まで](https://developers.cloudflare.com/fundamentals/api/reference/limits/) |
 | インターネット通信量の急減 | [Cloudflare Radar](https://radar.cloudflare.com/outage-center) `traffic_anomalies`、`annotations/outages`（過去28日間） | 10分 | [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)（非商用） | 同上 |
+| パリのレンタサイクル | [Paris Data](https://opendata.paris.fr/explore/dataset/velib-disponibilite-en-temps-reel/) `velib-disponibilite-en-temps-reel`（設置済みの場所の、必要な列だけ） | 10分 | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 観測の時刻は、受信より大きく遅れることがあるので、画面に出す |
+| フィンランド周辺の船と列車 | [Digitraffic](https://www.digitraffic.fi/en/) `meri.digitraffic.fi/api/ais/v1` の `locations`（過去30分）と `vessels`（1時間に1回）、`rata.digitraffic.fi/api/v1/train-locations/latest/` | 船2分、列車1分 | [CC BY 4.0](https://www.digitraffic.fi/en/terms-of-service/) | IP アドレスごとに1分60回まで。圧縮した応答を求める（ブラウザーが行う） |
 
 `planet.openstreetmap.org` のファイルは、[OpenStreetMap が Amazon S3 に置く保存先](https://registry.opendata.aws/osm/)へ転送されます。転送先が変わると `_headers` の `connect-src` の変更が要ります。
 
 編集した人の名前、アカウントの番号、IP アドレス、風船の受信地点と受信者、電波を送受信した人のコールサイン、シャチの声を報告した人の文章と IP アドレス、論文の著者の名前と識別子は、読み取りも表示もしません。電波の地点は、提供元のデータベースの中で約2度×1度の升目にまとめ、升目の中心だけを受け取ります。
+
+船の名前、識別番号、呼出符号、行き先は表示しません。識別番号は、受信した後に画面の中だけの通し番号に置き換えます。漁船は提供元が配信していません。プレジャーボートと、種類の分からない船は出しません。60ノットを超える速さは「速さの値なし」にします。
 
 漂流ブイは、3日間の移動が1km未満のもの（陸の上や、固定の観測局を含む）と、毎秒3mを超える動きのあるもの（船で運ばれているか、位置の誤り）を点にせず、台数だけを出します。水温が -2〜35℃ の外の値は「値なし」にします。
 
@@ -71,6 +80,8 @@ Cloudflare Radar のほかは、認証は要りません。2026-12-24（Crossref
 火災など地表の強い熱は、人工衛星が自動で検出したもので、火災とは限りません。信頼度が「low」の検出を除き、緯度経度1度ごとにまとめ、検出した場所の平均の位置に点を出します。2機の衛星が同じ熱源を何回も検出するため、回数は熱源の数ではありません。
 
 地図の形と、国・地域の点を出す首都の位置は [Natural Earth](https://www.naturalearthdata.com/)（パブリックドメイン）、地表の画像は NASA [Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry)（2004年1月〜12月）と [Black Marble](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps)（2016年）です。昼の画像は、表示している時刻の日本時間の月に合わせて替わります。拡大すると、見えている範囲だけを 16384×8192 に近い細かさの画像に替えます。届かないときは、4096×2048 の画像を出し続けます。NASA の素材は、[出典を示せば一般に自由に使えます](https://www.nasa.gov/nasa-brand-center/images-and-media/)。
+
+地域を選んだときの地図は、[OpenStreetMap](https://www.openstreetmap.org/copyright) のデータ（ODbL 1.0）を [Protomaps](https://docs.protomaps.com/basemaps/downloads) が配布するファイル（2026-12-29 のもの）から、必要な範囲と属性だけを取り出したものです。地図を出している間は「© OpenStreetMap」を画面に出します。自動では新しくなりません。
 
 ## 起動、テスト、配備
 
@@ -84,7 +95,8 @@ npm run build           # 型検査をして dist/ に書き出す
 node scripts/make-capitals.mjs   # 首都の位置の src/assets/capitals.json を作り直す（ふだんは使わない）
 node scripts/make-nations.mjs    # 緯度経度から国を引く worker/nations.json を作り直す（ふだんは使わない）
 node scripts/make-surface.mjs <元の画像のフォルダ>   # public/surface/ の地表の画像を作り直す（ふだんは使わない）
-npm run check:sources   # 13の提供元に接続し、読み取れるかを調べる（定期実行しない）
+node scripts/make-map.mjs <配布ファイルの日付> <地域の id>   # public/map/ の地域の地図を作り直す（ふだんは使わない）
+npm run check:sources   # 15の提供元に接続し、読み取れるかを調べる（定期実行しない）
 ```
 
 配備は、PR を `main` に merge した後、手元の Wrangler で行います。作業の前に `wrangler whoami` で、配備先のアカウントを確かめます。
@@ -96,11 +108,20 @@ wrangler deploy
 
 Worker には、権限が *Account* > *Radar* > *Read* だけの API トークンを、`RADAR_TOKEN` という名前で渡します。無いときは、Cloudflare Radar の2つのレイヤーだけが「取得できませんでした」になります。
 
+### 地域を加える手順
+
+1. `src/areas.ts` の `AREAS` に地域（ズームする範囲を含む）を、`AREA_LAYERS` に出典と利用条件を加える。`src/model.ts` の `LayerId` と `src/hub.ts` の `PACE` にも、レイヤーの id を加える。
+2. `src/feeds/areas.ts` に取得と読み取りを書き、`src/main.ts` で `SetFeed` に渡す。取得先を `public/_headers` の `connect-src` に加える。
+3. `src/assets/maps.json` に、地図の段階と範囲を `[段階, 西, 南, 東, 北]` で書く。街なら段階8〜14、国なら4〜8が目安。いちばん広い段階は、画面の端まで入る範囲にする。
+4. `node scripts/make-map.mjs <日付> <地域の id>` で地図を作る。日付は、Protomaps の [配布ファイルの一覧](https://maps.protomaps.com/builds/)にあるもの。
+5. `src/app.ts` の凡例（`#legend`）と、一覧の見出し（`#areaList`）に加える。
+6. `test/areas.test.ts` に読み取りのテストを加え、`scripts/verify-sources.mjs` に取得先を加える。
+
 `_headers` と Worker の動作は、開発用サーバーではなく `wrangler dev` で確かめます。
 
 ## 無料プランの使用量
 
-[静的アセットの配信は無料で、回数の上限がありません](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。Worker のプログラムは、静的ファイルに無いアドレスでだけ動きます。Workers Free で動かせるのは、1日に10万回までです。社会科学編を1時間開くと、Cloudflare Radar の2つのレイヤーの更新で8回動きます（30分ごとの更新で2回、10分ごとの更新で6回）。自然科学編を1時間開くと、漂流ブイの更新で2回動き、漂流ブイを1台選ぶたびに1回加わります。火災など地表の強い熱の2つのファイルの更新で、さらに4回動きます。人工衛星からの電波の受信の更新で、さらに10回動きます。自然科学編だけなら、1日に約6,000人が1時間ずつ開くと上限に達します。社会科学編だけなら、1日に約12,500人が1時間ずつ開くと上限に達します。存在しないアドレスへの要求も、1回に数えます。Workers KV は、人工衛星からの電波の受信だけに使います。[無料プランで書き込めるのは1日1,000回まで](https://developers.cloudflare.com/kv/platform/pricing/)で、ずっと誰かが見ているときの見込みは約360回です。KV に残せないときは、SatNOGS から直接取得します。Worker の回数の上限を超えると、この5つのレイヤーだけが更新できなくなり、ほかのレイヤーは表示できます。配信するファイルは、合わせて1,682個、約83MB です（うち地表の画像が1,677個、約80MB）。[Workers Free で配信できるのは、20,000個まで、1個25MiB まで](https://developers.cloudflare.com/workers/platform/limits/#static-assets)です。
+[静的アセットの配信は無料で、回数の上限がありません](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)。Worker のプログラムは、静的ファイルに無いアドレスでだけ動きます。Workers Free で動かせるのは、1日に10万回までです。社会科学編を1時間開くと、Cloudflare Radar の2つのレイヤーの更新で8回動きます（30分ごとの更新で2回、10分ごとの更新で6回）。自然科学編を1時間開くと、漂流ブイの更新で2回動き、漂流ブイを1台選ぶたびに1回加わります。火災など地表の強い熱の2つのファイルの更新で、さらに4回動きます。人工衛星からの電波の受信の更新で、さらに10回動きます。自然科学編だけなら、1日に約6,000人が1時間ずつ開くと上限に達します。社会科学編だけなら、1日に約12,500人が1時間ずつ開くと上限に達します。存在しないアドレスへの要求も、1回に数えます。Workers KV は、人工衛星からの電波の受信だけに使います。[無料プランで書き込めるのは1日1,000回まで](https://developers.cloudflare.com/kv/platform/pricing/)で、ずっと誰かが見ているときの見込みは約360回です。KV に残せないときは、SatNOGS から直接取得します。Worker の回数の上限を超えると、この5つのレイヤーだけが更新できなくなり、ほかのレイヤーは表示できます。配信するファイルは、合わせて2,334個、約110MB です（うち地表の画像が1,677個、約80MB、地域の地図が650個、約27MB）。[Workers Free で配信できるのは、20,000個まで、1個25MiB まで](https://developers.cloudflare.com/workers/platform/limits/#static-assets)です。
 
 閲覧者1人の通信量の目安は次のとおりです（2026-12-24 の計測。「開いたとき」と「地球儀の拡大」は 2026-12-26）。
 
@@ -108,6 +129,7 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 |---|---|
 | 開いたとき | 約2.0MB（うち地表の画像が約1.0MB） |
 | 地球儀の拡大 | 新しい場所を拡大するたびに加わる。いちばん拡大したときは多くの場所で約0.1MB。「東京付近へ」の距離では多くの場所で約0.8MB、昼と夜の境にかかる陸地で最大約3MB。スマートフォンの幅では、その半分ほど |
+| 地域を選んだとき | 地図の分は、近づく場所と画面の大きさで変わる（1枚は最大で約0.3MB）。データは、パリが1時間に約0.5MB、フィンランドが1時間に約1MB（1回の大きさと間隔からの見込み） |
 | 自然科学編 | 1時間に約6.4MB（漂流ブイの約0.4MB と、火災など地表の強い熱の約3MB を含む。約3MB は、ファイルを gzip で圧縮した大きさからの見込み）。スペースデブリを ON にすると、2時間に約0.2MB を加える。シャチの声の音は、再生している間だけ1時間に約64MB。人工衛星からの電波の受信は、1時間に約0.02MB で、電波の記録の画像を1枚開くたびに約1.7MB を加える。風船を1機選んでいる間は、1時間に約3.5MB を加える |
 | 世界の報道 | 1時間に約17〜23MB。見出しの翻訳を初めて使うときは、ブラウザーが翻訳のデータ約76MBを受信する（2026-12-26、Chrome 159 で計測） |
 | Wikipedia の編集 | 1時間に約270MB。Wikimedia の配信には全プロジェクトの変更が入り、圧縮されない。スマートフォンの幅で開いたときは、OFF から始まる |
@@ -127,5 +149,5 @@ Worker には、権限が *Account* > *Radar* > *Read* だけの API トーク�
 取得先と条件は [Issue #1](https://github.com/kisik-nskm/Planet_Observatory/issues/1) の「5. 今後の追加データレイヤー候補」にあります。
 
 - 自然科学編：[自然放射線](https://github.com/kisik-nskm/Planet_Observatory/issues/11)、[深海の音](https://github.com/kisik-nskm/Planet_Observatory/issues/12)、[深海の映像](https://github.com/kisik-nskm/Planet_Observatory/issues/14)、[雷](https://github.com/kisik-nskm/Planet_Observatory/issues/16)、[雲の画像](https://github.com/kisik-nskm/Planet_Observatory/issues/21)
-- 社会科学編：[インターネットの経路](https://github.com/kisik-nskm/Planet_Observatory/issues/24)、[電力需要](https://github.com/kisik-nskm/Planet_Observatory/issues/25)、[英国の電力の周波数](https://github.com/kisik-nskm/Planet_Observatory/issues/26)、[フィンランドの道路維持管理](https://github.com/kisik-nskm/Planet_Observatory/issues/27)、[フィンランドの船舶と鉄道](https://github.com/kisik-nskm/Planet_Observatory/issues/28)、[ダブリンの騒音と空気質](https://github.com/kisik-nskm/Planet_Observatory/issues/29)、[メルボルンの歩行者](https://github.com/kisik-nskm/Planet_Observatory/issues/30)、[パリのレンタサイクル](https://github.com/kisik-nskm/Planet_Observatory/issues/31)
+- 社会科学編：[インターネットの経路](https://github.com/kisik-nskm/Planet_Observatory/issues/24)、[電力需要](https://github.com/kisik-nskm/Planet_Observatory/issues/25)、[英国の電力の周波数](https://github.com/kisik-nskm/Planet_Observatory/issues/26)、[フィンランドの道路維持管理](https://github.com/kisik-nskm/Planet_Observatory/issues/27)、[ダブリンの騒音と空気質](https://github.com/kisik-nskm/Planet_Observatory/issues/29)、[メルボルンの歩行者](https://github.com/kisik-nskm/Planet_Observatory/issues/30)
 - 今のレイヤーと地球儀：[見出しの通信量](https://github.com/kisik-nskm/Planet_Observatory/issues/3)

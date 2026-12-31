@@ -17,6 +17,7 @@ import { SignalFeed } from './feeds/signal.ts';
 import { SondeFeed } from './feeds/sonde.ts';
 import { SpaceFeed } from './feeds/space.ts';
 import { WikiFeed } from './feeds/wiki.ts';
+import { shipSource, trainSource, veloSource } from './feeds/areas.ts';
 import { Hub } from './hub.ts';
 import type { LayerId } from './model.ts';
 import { countryFinder, countryIndex } from './places.ts';
@@ -36,6 +37,7 @@ const app = new App(document.querySelector<HTMLElement>('#app')!, topology, Date
   retry: (id) => hub.retry(id),
   toggle: (id, on) => hub.setOn(id, on),
   mode: (mode) => hub.setMode(mode),
+  area: (ids) => hub.setArea(ids),
   select: (item) => {
     sonde.select(item?.layer === 'sonde' ? item.id : null);
     buoy.select(item?.layer === 'buoy' ? item.id : null);
@@ -61,6 +63,9 @@ const hub = new Hub((changed) => ({
   paper: new SetFeed(changed('paper'), paperSource(places)),
   traffic: new SetFeed(changed('traffic'), trafficSource(places)),
   drop: new SetFeed(changed('drop'), dropSource(places)),
+  velo: new SetFeed(changed('velo'), veloSource()),
+  ship: new SetFeed(changed('ship'), shipSource()),
+  train: new SetFeed(changed('train'), trainSource()),
 }), (id, state) => app.setLayer(id, state), () => app.quiet());
 
 for (const id of off) hub.setOn(id, false);

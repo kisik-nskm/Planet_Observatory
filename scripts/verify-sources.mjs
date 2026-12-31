@@ -1,10 +1,11 @@
-// 13の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
+// 15の提供元に1回ずつ接続し、画面と同じ読み取り処理（src/）で読めるかと、データの新しさを調べる。
 // 使い方： npm run check:sources
 //
 // Cloudflare Radar は API トークンが要るため、ここでは調べない。
 // 提供元に負担をかけないため、定期実行しない。人の名前や IP アドレスは出力しない。
 
 import { randomUUID } from 'node:crypto';
+import { AIS_URL, TRAINS_URL, VELO_URL, parseShips, parseTrains, parseVelo } from '../src/feeds/areas.ts';
 import { parseAurora } from '../src/feeds/aurora.ts';
 import { buoySet, parseFixes } from '../src/feeds/buoy.ts';
 import { changesetUrl, parseChangesets, parseSequence } from '../src/feeds/osm.ts';
@@ -186,7 +187,21 @@ async function satnogs() {
   return { 受信: items.length, 衛星の位置あり: items.filter(({ above }) => above).length, 画像あり: items.filter(({ picture }) => picture).length, 新しさ: minutesAgo(items.map(({ at }) => at)) };
 }
 
-const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms, satnogs };
+async function paris() {
+  const { items, observed } = parseVelo(await json(VELO_URL), Date.now());
+  check(items.length > 0, '貸し出し場所を読めない');
+  return { 貸し出し場所: items.length, 新しさ: minutesAgo([observed]) };
+}
+
+async function digitraffic() {
+  const [locations, vessels, rows] = await Promise.all([`${AIS_URL}/locations?from=${Date.now() - 30 * 60_000}`, `${AIS_URL}/vessels`, TRAINS_URL].map(json));
+  const ships = parseShips(locations, new Map(vessels.map(({ mmsi, shipType }) => [mmsi, shipType])), () => 0, Date.now()).items;
+  const trains = parseTrains(rows, Date.now()).items;
+  check(ships.length > 0 && trains.length > 0, '船か列車を読めない');
+  return { 船: ships.length, 列車: trains.length, 新しさ: minutesAgo([...ships, ...trains].map(({ at }) => at)) };
+}
+
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms, satnogs, paris, digitraffic };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];

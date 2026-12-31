@@ -1,4 +1,8 @@
 import type { Topology } from 'topojson-specification';
+import { AREAS, AREA_LAYERS, type Area } from './areas.ts';
+import { SHIP_COLORS, TRAIN_COLOR, VELO_COLORS } from './feeds/areas.ts';
+import type { View } from './flight.ts';
+import { NEAR } from './zoom.ts';
 import { Comments, type Bounds } from './comments.ts';
 import { chart } from './chart.ts';
 import { ORCA_COLOR } from './feeds/orca.ts';
@@ -84,7 +88,7 @@ function patch(parent: Element, fresh: Element[]): void {
 const LIST_LIMIT = 50;
 const NO_TRAIL: Spot[] = [];
 /** 1回の受信ごとに一覧が入れ替わるレイヤー */
-const SETS = new Set<LayerId>(['fire', 'paper', 'traffic', 'drop']);
+const SETS = new Set<LayerId>(['fire', 'paper', 'traffic', 'drop', 'velo', 'ship', 'train']);
 /** 押し続けたときに、続けて変え始めるまでの時間と、1段階ごとの間隔（ミリ秒） */
 const [HOLD, REPEAT] = [400, 200];
 
@@ -92,6 +96,7 @@ export interface Handlers {
   retry: (layer: LayerId) => void;
   toggle: (layer: LayerId, on: boolean) => void;
   mode: (mode: Mode) => void;
+  area: (ids: LayerId[]) => void;
   select: (item: Item | null) => void;
   showBots: (on: boolean) => void;
   showKind: (kind: SatKind, on: boolean) => void;
@@ -104,7 +109,7 @@ export class App {
   readonly #root: HTMLElement;
   readonly #stage: HTMLElement;
   readonly #wide = matchMedia('(min-width: 960px)');
-  readonly #layersPanel = h('div', { class: 'panel-body' });
+  readonly #layersPanel = h('div');
   readonly #detailPanel = h('div', { class: 'panel-body' });
   readonly #player = h('div', { class: 'player', hidden: true });
   readonly #sound = new SeaSound(() => { this.#drawPlayer(); this.render(); });
@@ -121,6 +126,18 @@ export class App {
   readonly #about: HTMLDialogElement;
   readonly #states = new Map<LayerId, LayerState>();
   readonly #enabled: Set<LayerId>;
+  /** 選んでいる地域と、選ぶ前の見え方・自動回転・タブ。 */
+  #area: Area | null = null;
+  #before: { view: View; rotating: boolean; tab: LayerId } | null = null;
+  #areaTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #areaSelect = h('select', { id: 'area-select', onchange: () => { clearTimeout(this.#areaTimer); this.#areaTimer = setTimeout(() => this.#setArea(AREAS.find(({ id }) => id === this.#areaSelect.value) ?? null, true), 250); } });
+  readonly #areaBody = h('div', { class: 'area-body' });
+  readonly #areaBox = h('div', { class: 'area' },
+    h('div', { class: 'area-pick' }, h('label', { for: 'area-select' }, '地域のレイヤー'),
+      mark('地域のレイヤー', '1つの国や街に限られるデータです。1つ選ぶと、その場所へズームします。ONにしている世界のレイヤーも表示したままです。'), this.#areaSelect),
+    this.#areaBody);
+  readonly #areaBar = h('div', { class: 'area-bar', hidden: true });
+  readonly #mapCredit = h('p', { class: 'map-credit', hidden: true });
   #mode: Mode = 'earth';
   #tab: LayerId = 'sonde';
   #selected: Item | null = null;
@@ -157,11 +174,13 @@ export class App {
       stage,
       h('section', { class: 'panel layers', id: 'layers', 'aria-label': 'レイヤー' },
         this.#panelHead('レイヤー', 'layers'),
-        this.#layersPanel,
+        h('div', { class: 'panel-body' }, this.#areaBox, this.#layersPanel),
         h('div', { class: 'panel-foot' },
           hinted('通信', '表示中のレイヤーの提供元へ直接つながり、お使いの IP アドレスが提供元に伝わります。Cloudflare Radar、漂流ブイ、NASA FIRMS、SatNOGS だけは、このサイトのサーバーが代わりに取得します。',
             h('button', { type: 'button', class: 'quiet', onclick: () => this.#about.showModal() }, '出典とデータの扱い')))),
+      this.#mapCredit,
       h('div', { class: 'controls', role: 'group', 'aria-label': '地球儀の操作' },
+        this.#areaBar,
         this.#rotate,
         h('button', { type: 'button', onclick: () => { this.#setRotate(false); this.#globe.goTokyo(); } }, '東京付近へ'),
         h('button', { type: 'button', onclick: () => this.#goWhole() }, '地球全体'),
@@ -189,6 +208,10 @@ export class App {
     watchHints(root);
     this.#globe = new GlobeView(stage, world, (item) => this.select(item, false));
     this.#globe.onMonth = (month) => { this.#surfaceMonth.textContent = String(Number(month)); };
+    this.#globe.onMap = (state) => {
+      this.#mapCredit.hidden = state === '';
+      this.#mapCredit.replaceChildren(...state === 'failed' ? ['詳しい地図を取得できませんでした。1分後に取得し直します。'] : [external('https://www.openstreetmap.org/copyright', '© OpenStreetMap')]);
+    };
     this.#stage = stage;
     this.#globe.onLimit = (limit) => {
       this.#zoomIn.setAttribute('aria-disabled', String(limit === 1));
@@ -210,6 +233,7 @@ export class App {
       whole = true;
     }).observe(stage);
     this.#setRotate(!this.#globe.prefersStill);
+    this.#fillAreas();
     this.render();
     // 選んだ衛星の高さと位置は、時間とともに変わる。
     setInterval(() => { if (this.#selected?.orbit && !this.#holding) this.render(); }, 5000);
@@ -223,19 +247,20 @@ export class App {
   setLayer(id: LayerId, state: LayerState): void {
     this.#states.set(id, state);
     // 一覧に出ていないレイヤーの更新では、一覧を作り直さない。
-    const shown = this.#selected?.layer ?? this.#tab;
-    if (layerInfo(id).mode === this.#mode) this.render(id !== shown || (this.#holding && !this.#selected));
+    const shown = this.#tabOf(this.#selected?.layer ?? this.#tab);
+    if (this.#area?.layers.includes(id)) this.render(this.#tabOf(id) !== shown || (this.#holding && !this.#selected));
+    else if (LAYERS.some((layer) => layer.id === id) && layerInfo(id).mode === this.#mode) this.render(id !== shown || (this.#holding && !this.#selected));
   }
 
   select(item: Item | null, move = true): void {
     if (item?.id !== this.#picture?.id) this.#picture = null;
     this.#selected = item;
     if (item) {
-      this.#tab = item.layer;
+      this.#tab = this.#tabOf(item.layer);
       this.#setRotate(false);
       this.#openSheet('detail');
       // 地球の上で選んだときは、選んだ点が画面の部品に隠れる場合だけ地球を動かす。
-      if (move || !this.#sees(item)) this.#globe.focus(item);
+      if (move || !this.#sees(item)) this.#globe.focus(item, this.#area?.layers.includes(item.layer) ? this.#areaView(this.#area).altitude : undefined);
     }
     this.#handlers.select(item);
     this.render();
@@ -289,10 +314,12 @@ export class App {
       patch(panel, fresh);
     };
     fill(this.#layersPanel, infos.map((info) => this.#card(info)));
+    fill(this.#areaBody, this.#areaCard());
+    fill(this.#areaBar, this.#areaNote());
     if (!keepList) fill(this.#detailPanel, this.#selected ? this.#detail(this.#selected) : this.#lists(infos));
     const shown = infos.filter((info) => this.#enabled.has(info.id));
     this.#headlines.show(shown.some((info) => info.id === 'news') ? this.#shownTitles() : []);
-    const items = shown.flatMap((info) => this.#visible(info.id));
+    const items = [...shown.map(({ id }) => id), ...this.#area?.layers ?? []].flatMap((id) => this.#visible(id));
     this.#globe.setItems(items, this.#selected);
     this.#globe.setTrack(this.#selected?.layer === 'sonde' ? this.#track(this.#selected.id) : []);
     this.#globe.setMonth(this.#month()?.trail ?? NO_TRAIL);
@@ -307,6 +334,95 @@ export class App {
     this.#toNow.hidden = !past;
     this.#range.setAttribute('aria-valuetext', this.#timeLabel.textContent);
     this.tick();
+  }
+
+  // ---- 地域のレイヤー ----
+
+  /** 一覧のタブは、地域ごとに1つ。 */
+  #tabOf(id: LayerId): LayerId {
+    return AREAS.find(({ layers }) => layers.includes(id))?.layers[0] ?? id;
+  }
+
+  #fillAreas(): void {
+    const list = AREAS.filter(({ mode }) => mode === this.#mode);
+    this.#areaBox.hidden = list.length === 0;
+    this.#areaSelect.replaceChildren(h('option', { value: '' }, '選んでいません'), ...list.map(({ id, name }) => h('option', { value: id }, name)));
+    this.#areaSelect.value = this.#area?.id ?? '';
+  }
+
+  #areaView(area: Area): View {
+    const { left, right, top, bottom } = this.#open();
+    return this.#globe.viewOf(area.box, { width: Math.max(right - left, 80), height: Math.max(bottom - top, 80) });
+  }
+
+  /** 選んだ地域へズームする。null は、選択をやめて元の位置へ戻る。 */
+  #setArea(area: Area | null, move: boolean): void {
+    clearTimeout(this.#areaTimer);
+    this.#areaSelect.value = area?.id ?? '';
+    if (area === this.#area) return;
+    const inBar = this.#areaBar.contains(document.activeElement);
+    const before = this.#before;
+    if (area && !this.#area && !(before && this.#globe.flying)) this.#before = { view: this.#globe.view, rotating: this.#rotating, tab: this.#tab };
+    if (this.#selected && this.#area?.layers.includes(this.#selected.layer) || area) { this.#selected = null; this.#handlers.select(null); }
+    this.#area = area;
+    this.#handlers.area(area?.layers ?? []);
+    if (area) {
+      this.#tab = area.layers[0];
+      this.#setRotate(false);
+    } else if (LAYERS.every(({ id }) => id !== this.#tab)) this.#tab = before?.tab ?? this.#layersOfMode()[0].id;
+    this.render();
+    this.#detailPanel.scrollTop = 0;
+    if (!this.#wide.matches && area) {
+      this.#openSheet(null);
+      this.#areaBar.querySelector('button')?.focus({ preventScroll: true });
+    }
+    this.#place();
+    if (inBar && !area) this.#root.querySelector<HTMLElement>('.sheets button')?.focus();
+    if (area) this.#toArea(area);
+    else if (move && before) {
+      this.#globe.fly(before.view, NEAR, null);
+      this.#setRotate(before.rotating);
+    }
+  }
+
+  #toArea(area: Area): void {
+    const view = this.#areaView(area);
+    this.#setRotate(false);
+    // 拡大できるのは、地域の全体が入る距離の5分の1まで。
+    this.#globe.fly(view, 100 * (1 + Math.max(view.altitude * 0.2, 0.0006)), area.id);
+  }
+
+  #areaButtons(): HTMLElement {
+    return h('div', { class: 'area-buttons' },
+      h('button', { type: 'button', 'data-focus': 'area-stop', onclick: () => { this.#setArea(null, true); if (this.#wide.matches) this.#areaSelect.focus(); } }, '選択をやめる'));
+  }
+
+  #areaCard(): HTMLElement[] {
+    const area = this.#area;
+    if (!area) return [];
+    return [
+      ...area.layers.map((id) => {
+        const info = layerInfo(id);
+        return h('div', { class: 'area-layer' }, h('p', { class: 'area-name' }, h('b', {}, area.layers.length > 1 ? info.name : '貸し出し場所'), mark(info.name, info.about), h('span', { class: 'kind' }, info.kind)), this.#status(info), this.#scope(id), this.#legend(id));
+      }),
+      this.#areaButtons(),
+    ];
+  }
+
+  /** スマートフォンの幅で、地球儀の下に出す。 */
+  #areaNote(): HTMLElement[] {
+    const area = this.#area;
+    this.#areaBar.hidden = area === null;
+    if (!area) return [];
+    const phases = area.layers.map((id) => this.#states.get(id)?.phase ?? 'loading');
+    const bad = area.layers.find((id) => this.#states.get(id)?.phase === 'error');
+    const text = bad ? '取得できませんでした' : phases.includes('loading') ? '取得しています' : area.layers.every((id) => this.#visible(id).length === 0) ? this.#offsetMinutes < 0 ? 'この時刻の記録はありません' : '該当するデータはありません' : area.layers.map((id) => `${area.layers.length > 1 ? layerInfo(id).name : ''}${this.#total(id).toLocaleString('ja-JP')}${layerInfo(id).unit}`).join('　');
+    return [
+      h('p', { role: 'status' }, h('b', {}, area.name), h('span', { class: bad ? 'bad' : '' }, text)),
+      h('div', { class: 'area-buttons' },
+        bad ? h('button', { type: 'button', 'data-focus': 'bar-retry', onclick: () => { for (const id of area.layers) this.#handlers.retry(id); } }, '再試行') : false,
+        h('button', { type: 'button', 'data-focus': 'bar-stop', onclick: () => this.#setArea(null, true) }, '選択をやめる')),
+    ];
   }
 
   // ---- 内部 ----
@@ -476,7 +592,9 @@ export class App {
 
   #setMode(mode: Mode): void {
     this.#sound.stop();
+    this.#setArea(null, true);
     this.#mode = mode;
+    this.#fillAreas();
     this.#keyword = null;
     this.#tab = LAYERS.find((layer) => layer.mode === mode)!.id;
     this.#selected = null;
@@ -653,6 +771,8 @@ export class App {
     }
     if (state.phase === 'late') return h('p', { class: 'status warn', role: 'status' }, h('b', {}, '更新が遅れています'),
         state.receivedAt !== null && h('span', {}, '最後の更新 ', this.#time(state.receivedAt)));
+    const observed = this.#set(info.id)?.observed;
+    if (observed !== undefined && this.#now() - observed > 2 * HOUR) return h('p', { class: 'status warn', role: 'status' }, h('b', {}, '更新が遅れています'), h('span', {}, '最後の観測 ', this.#time(observed)));
     const count = this.#total(info.id);
     if (info.id === 'space') return h('p', { class: 'status' }, updated);
     if (info.id !== 'aurora' && count === 0 && this.#visible(info.id).length === 0) {
@@ -669,7 +789,8 @@ export class App {
 
   /** 一覧が何のうちの何件か。 */
   #scope(id: LayerId): HTMLElement | false {
-    const scope = this.#set(id)?.scope;
+    const { scope, observed } = this.#set(id) ?? {};
+    if (observed !== undefined) return h('p', { class: 'status' }, h('span', {}, 'いちばん新しい観測 ', this.#time(observed)));
     return scope !== undefined && h('p', { class: 'status' }, scope);
   }
 
@@ -709,13 +830,18 @@ export class App {
       case 'osm': return rows([[OSM_COLOR, '編集された範囲の中心']]);
       case 'paper': return rows([[PAPER_COLOR, '著者の所属先の国（大きさは論文の数）']]);
       case 'traffic': return rows([[TRAFFIC_COLOR, '国・地域（大きさは割合）']]);
+      case 'velo': return rows(VELO_COLORS.map(({ color, name }) => [color, name]));
+      case 'ship': return rows(SHIP_COLORS.map(({ color, name }) => [color, name]));
+      case 'train': return rows([[TRAIN_COLOR, '列車']]);
       case 'drop': return rows([[DROP_COLORS.open, '終わりの記録なし'], [DROP_COLORS.ended, '終わった急減']]);
     }
   }
 
   // ---- 一覧と詳細 ----
 
-  #lists(infos: LayerInfo[]): HTMLElement[] {
+  #lists(worldwide: LayerInfo[]): HTMLElement[] {
+    const area = this.#area;
+    const infos = area ? [{ ...layerInfo(area.layers[0]), tab: area.tab }, ...worldwide] : worldwide;
     const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'レイヤーごとの一覧' },
       ...infos.map((info, index) => h('button', {
         type: 'button', role: 'tab', id: `tab-${info.id}`, 'data-focus': `tab-${info.id}`, 'aria-selected': String(info.id === this.#tab),
@@ -736,6 +862,7 @@ export class App {
   }
 
   #list(id: LayerId): HTMLElement[] {
+    if (this.#area?.layers.includes(id)) return this.#areaList(this.#area);
     const info = layerInfo(id);
     if (!this.#enabled.has(id)) return [h('p', { class: 'message' }, `レイヤーの「${info.name}」をONにすると表示します。`)];
     const status = this.#status(info);
@@ -760,9 +887,25 @@ export class App {
       h('h3', {}, left.title),
       h('ul', { class: 'tally' }, ...left.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', signal: '新しい順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順' }[id];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', signal: '新しい順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順', velo: '', ship: '', train: '' }[id];
     const scope = this.#scope(id);
     return [status, ...scope ? [scope] : [], ...section(placedTitle, placed), ...tally, ...id === 'drop' ? section('地図に出していないもの', unplaced, '件') : section('場所のない記事', unplaced)];
+  }
+
+  #areaList(area: Area): HTMLElement[] {
+    return area.layers.flatMap((id) => {
+      const info = layerInfo(id);
+      const items = this.#visible(id);
+      const numbers = this.#set(id)?.numbers;
+      const most = area.layers.length > 1 ? 15 : LIST_LIMIT;
+      return [
+        ...area.layers.length > 1 ? [h('h3', {}, info.name)] : [],
+        this.#status(info), ...[this.#scope(id)].filter((each) => each !== false),
+        ...numbers ? [h('dl', { class: 'numbers' }, ...numbers.map(([name, value, unit]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('b', {}, value), unit))))] : [],
+        ...items.length === 0 ? [] : [h('h3', {}, id === 'velo' ? '自転車の多い順' : '速い順', h('small', {}, items.length > most ? `${items.length.toLocaleString('ja-JP')}${info.unit}のうち${most}` : `${items.length}${info.unit}`))],
+        h('ul', { class: 'rows' }, ...items.slice(0, most).map((item) => h('li', {}, this.#row(item)))),
+      ];
+    });
   }
 
   /** キーワードごとの件数と論調、または選んだキーワードの見出し。 */
@@ -991,12 +1134,13 @@ export class App {
       h('h3', {}, 'データの出典'),
       h('div', { class: 'table' }, h('table', {},
         h('thead', {}, h('tr', {}, ...['レイヤー', '出典', '利用条件', '更新'].map((text) => h('th', { scope: 'col' }, text)))),
-        h('tbody', {}, ...LAYERS.map((info) => h('tr', {},
+        h('tbody', {}, ...[...LAYERS, ...AREA_LAYERS].map((info) => h('tr', {},
           h('th', { scope: 'row' }, info.name),
           h('td', {}, external(info.sourceUrl, info.source)),
           h('td', {}, external(info.licenseUrl, info.license)),
           h('td', {}, info.intervalText)))))),
       h('p', {}, '地図の形は ', external('https://www.naturalearthdata.com/', 'Natural Earth'), '（パブリックドメイン）。国境の線は、特定の立場を示すものではありません。'),
+      h('p', {}, '地域を選んだときの道・川・地名の地図は ', external('https://www.openstreetmap.org/copyright', 'OpenStreetMap'), ' のデータ（ODbL 1.0）を、', external('https://protomaps.com/', 'Protomaps'), ' の配布ファイルから必要な範囲だけ取り出したものです。このサイトから届き、ほかのサーバーへは接続しません。'),
       h('p', {}, '昼の地表は ', external('https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry', 'NASA Blue Marble'),
         '（2004年', this.#surfaceMonth, '月）の画像で、表示している月に合わせて替わります。夜の街の明かりは ', external('https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps', 'NASA Black Marble'),
         '（2016年）の画像です。いまの雲・雪・停電は映りません。太陽の方向と昼夜の境は、表示している時刻から計算しています。'),

@@ -102,8 +102,8 @@ export class Surface {
     setTimeout(() => { if (this.#lines.prepare()) this.#prepare(); }, 500);
   }
 
-  /** 画面のコマごとに呼ぶ。sun は太陽の方向。 */
-  step(tick: number, camera: Camera, sun: Vector3): void {
+  /** 画面のコマごとに呼ぶ。sun は太陽の方向。hidden は、地域の地図に隠れて見えないか。 */
+  step(tick: number, camera: Camera, sun: Vector3, hidden: boolean): void {
     const passed = Math.min(tick - this.#tick, 100);
     this.#tick = tick;
     const distance = camera.position.length();
@@ -115,7 +115,7 @@ export class Surface {
       uAlpha.value = Math.min(Math.max(uAlpha.value + (leaving ? -passed : mesh.visible ? passed : 0) / FADE, 0), 1);
       if (leaving && uAlpha.value === 0) this.#drop(id);
     }
-    if (!this.#shown || distance > (this.#tiles.size > 0 ? STOP : START) || tick < this.#checkAt) return;
+    if (!this.#shown || distance > (this.#tiles.size > 0 ? STOP : START) || tick < this.#checkAt || hidden) return;
     this.#checkAt = tick + CHECK;
     const seen = visibleTiles(camera).slice(0, LIMIT);
     for (const id of seen) {
