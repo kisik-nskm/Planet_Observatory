@@ -11,13 +11,15 @@ import { Arcs } from './arcs.ts';
 import { auroraPulse } from './pulse.ts';
 import { Wind } from './flow.ts';
 import { locate, shown, squash } from './orbit.ts';
-import { Lights, type Light } from './points.ts';
+import { flight, type View } from './flight.ts';
+import { Lights, edgeOf, lower, type Light } from './points.ts';
 import { Trails } from './trails.ts';
 import { Sky } from './sky.ts';
+import { Streets } from './streets.ts';
 import { Surface } from './surface.ts';
 import { monthOf, subsolarPoint } from './time.ts';
 import { Touch } from './touch.ts';
-import { FAR, NEAR, approach, limitOf, zoomed, type Zoom } from './zoom.ts';
+import { FAR, NEAR, approach, limitOf, setLow, zoomed, type Zoom } from './zoom.ts';
 
 const EARTH_RADIUS_KM = 6371;
 /** 人工衛星の位置を計算し直す間隔（ミリ秒） */
@@ -83,7 +85,9 @@ const fragmentShader = /* glsl */ `
 
     // 夜側は、月明かりほどの地面と街の明かり。
     float night = 1.0 - smoothstep(-0.16, 0.04, sun);
-    vec3 lamps = max(texture2D(uNight, (vUv - uNightRect.xy) / uNightRect.zw).rgb - vec3(0.018, 0.026, 0.052), 0.0) * uPhoto;
+    // 街の広さまで近づくと、街の明かりの画像が画面いっぱいに広がって点が見えなくなるので、暗くする。
+    float close = 1.0 - smoothstep(101.5, 112.0, length(cameraPosition));
+    vec3 lamps = max(texture2D(uNight, (vUv - uNightRect.xy) / uNightRect.zw).rgb - vec3(0.018, 0.026, 0.052), 0.0) * uPhoto * mix(1.0, 0.04, close);
     color += night * (ground * vec3(0.050, 0.066, 0.100) + map.r * vec3(0.0045, 0.0065, 0.0100) + lamps * vec3(1.75, 1.35, 0.85));
 
     color += map.g * mix(vec3(0.030, 0.045, 0.055), vec3(0.10, 0.12, 0.12), smoothstep(-0.1, 0.2, sun));
@@ -145,6 +149,7 @@ export class GlobeView {
   readonly #globe: GlobeInstance;
   readonly #material: ShaderMaterial;
   readonly #surface: Surface;
+  readonly #streets: Streets;
   readonly #still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   readonly #element: HTMLElement;
   readonly #ringMarks = new Map<string, Mark>();
@@ -185,6 +190,8 @@ export class GlobeView {
   onTouch: () => void = () => {};
   /** 出ている昼の画像の月（01 から 12）が変わったとき。 */
   onMonth: (month: string) => void = () => {};
+  /** 街の地図が見えているか、届かなかったかが変わったとき。 */
+  onMap: (state: '' | 'shown' | 'failed') => void = () => {};
   #placed: Item[] = [];
   /** 点を1つにまとめるものは、いちばん新しい1件だけを点として出し、選べるようにする。 */
   #dots: Item[] = [];
@@ -232,17 +239,21 @@ export class GlobeView {
         return (t: number) => `rgba(${rgb},${(Math.max(1 - t, 0) * 0.9).toFixed(2)})`;
       });
 
+    // three-globe は要素の中を空にするので、その後に加える。
+    this.#streets = new Streets(element, () => this.#globe.renderer());
+    this.#streets.onState = (state) => this.onMap(state);
     this.#orbit.visible = false;
-    this.#globe.renderer().domElement.addEventListener('webglcontextrestored', () => this.#surface.restore());
-    this.#globe.scene().add(this.#surface.object, this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#trails.object, this.#month.object, this.#beams.object, this.#beam.object, this.#sats.object, this.#lights.object);
+    this.#globe.renderer().domElement.addEventListener('webglcontextrestored', () => { this.#surface.restore(); this.#streets.restore(); });
+    this.#globe.scene().add(this.#surface.object, this.#streets.object, this.#sky.group, this.#wind.object, this.#orbit, this.#arcs.object, this.#trails.object, this.#month.object, this.#beams.object, this.#beam.object, this.#sats.object, this.#lights.object);
     this.#animate();
+    setTimeout(() => this.#streets.warm(this.#globe.scene(), this.#globe.camera()), 1000);
     this.#listen(onPick);
     const controls = this.#globe.controls();
     controls.autoRotateSpeed = SPEED;
     controls.minDistance = NEAR;
     controls.maxDistance = FAR;
     // ホイール、2本指、ドラッグの操作を始めたら、ボタンとキーによる拡大縮小の残りの動きはやめる。
-    controls.addEventListener('start', () => { this.#goal = null; });
+    controls.addEventListener('start', () => { this.#goal = null; this.#land(); });
     this.#globe.pointOfView(HOME, 0);
     new ResizeObserver(() => {
       this.#globe.width(element.clientWidth).height(element.clientHeight);
@@ -254,9 +265,11 @@ export class GlobeView {
     const tick = performance.now();
     this.#material.uniforms.uAuroraPulse.value = this.#still ? 1 : auroraPulse(tick);
     this.#wind.step(tick);
+    this.#stepFlight(tick);
     this.#arcs.step(tick);
     this.#stepZoom(tick);
-    this.#surface.step(tick, this.#globe.camera(), this.#sky.direction);
+    this.#surface.step(tick, this.#globe.camera(), this.#sky.direction, this.#streets.covers(this.view));
+    this.#streets.step(tick, this.#globe.camera(), this.view, this.#element.clientHeight, this.#element.clientWidth);
     if (this.#flying.length === 0) return;
     const now = Date.now() + shown.shift;
     if (now < this.#flight.from || now >= this.#flight.to + STEP) this.#fly(now);
@@ -400,6 +413,7 @@ export class GlobeView {
 
   /** 左右の画面部品を除いた範囲の中央に地球を出す。 */
   offset(x: number, y: number): void {
+    this.#streets.shift(x, y);
     this.#globe.globeOffset([x, y]);
     // globe.gl がカメラへ伝えるのは少し後になる。すぐ後に点の位置を調べられるように、同じ値を直接伝える。
     const { clientWidth, clientHeight } = this.#element;
@@ -443,8 +457,8 @@ export class GlobeView {
     const spot = this.#spot(item);
     const point = this.#point.copy(spot.position as Vector3);
     const distance = camera.position.length();
-    if (point.dot(camera.position) / (point.length() * distance) < 100 / distance + 0.1) return null;
-    point.project(camera);
+    if (point.dot(camera.position) / (point.length() * distance) < edgeOf(distance)) return null;
+    lower(point, distance).project(camera);
     return { x: (point.x + 1) / 2 * width + spot.shift.x, y: (1 - point.y) / 2 * height + spot.shift.y };
   }
 
@@ -505,7 +519,7 @@ export class GlobeView {
     if (!spot) {
       spot = {
         key: this.#key(item), color: item.color, shape: item.orbit?.kind === 'debris' ? 'speck' : layerInfo(item.layer).shape, shares: item.shares, least: item.least, chosen: false,
-        apart: layerInfo(item.layer).mode === 'humanity', shift: { x: 0, y: 0 },
+        apart: layerInfo(item.layer).mode === 'humanity' && item.weight === undefined, shift: { x: 0, y: 0 },
         position: this.#globe.getCoords(item.lat!, item.lon!, this.#altitude(item)),
         radius: item.altitudeKm === undefined ? 100 * item.radius * Math.PI / 180 : 0.9,
       };
@@ -624,8 +638,60 @@ export class GlobeView {
     return this.#still;
   }
 
+  /** 地域を選んだときと、選択をやめたときの動き。 */
+  #move: { at: (passed: number) => View; start: number; long: number; near: number } | null = null;
+
+  get view(): View { return this.#globe.pointOfView(); }
+  get flying(): boolean { return this.#move !== null; }
+
+  /** 地域へ動くか（area）、選ぶ前の位置へ戻る（null）。いちばん近づける距離は、離れるときは動き終わってから変える。 */
+  fly(view: View, near: number, area: string | null): void {
+    this.#streets.set(area, view);
+    this.#goal = null;
+    // 自動回転やドラッグの後に残る動きを消す。街の広さでは、わずかな動きでも画面の外へ出るため。
+    const controls = this.#globe.controls();
+    controls.enableDamping = false;
+    controls.update();
+    controls.enableDamping = true;
+    // 着くまでの間は、ホイールやドラッグで途中に止まらないようにする。
+    controls.enabled = false;
+    const long = this.#still ? 0 : 1800;
+    if (near < this.#globe.controls().minDistance) this.#setNear(near);
+    this.#trip = { until: performance.now() + long, altitude: view.altitude };
+    this.#move = { at: flight(this.view, view), start: performance.now(), long, near };
+  }
+
+  #setNear(near: number): void { this.#globe.controls().minDistance = near; setLow(near); }
+
+  #stepFlight(tick: number): void {
+    if (!this.#move) return;
+    const { at, start, long } = this.#move;
+    const passed = long === 0 ? 1 : Math.min(Math.max((tick - start) / long, 0), 1);
+    this.#globe.pointOfView(at(passed), 0);
+    if (passed === 1) this.#land();
+  }
+
+  #land(): void {
+    if (!this.#move) return;
+    this.#globe.controls().enabled = true;
+    this.#streets.arrive();
+    this.#setNear(this.#move.near);
+    this.#move = null;
+    this.#trip.until = 0;
+  }
+
+  /** 範囲 box（南、西、北、東）を、幅と高さが open の中に収める見え方。 */
+  viewOf([south, west, north, east]: [number, number, number, number], open: { width: number; height: number }): View {
+    const lat = (south + north) / 2;
+    const rad = Math.PI / 180;
+    const tall = (north - south) * rad / open.height;
+    const wide = (east - west) * rad * Math.cos(lat * rad) / open.width;
+    return { lat, lng: (west + east) / 2, altitude: Math.max(tall, wide) * this.#element.clientHeight / (2 * Math.tan(25 * rad)) * 1.08 };
+  }
+
   #go(view: { lat: number; lng: number; altitude: number }, duration: number): void {
     this.#goal = null;
+    this.#land();
     this.#trip = { until: performance.now() + duration, altitude: view.altitude };
     this.#globe.pointOfView(view, duration);
   }
@@ -681,9 +747,11 @@ export class GlobeView {
     if (!this.#still) this.#startSlowly(1500);
   }
 
-  focus(item: Item): void {
+  /** most は、地域のレイヤーの点を選んだときの、いちばん遠い高さ。 */
+  focus(item: Item, most?: number): void {
     if (item.lat === null || item.lon === null) return;
-    const altitude = item.mic ? 0.32 : item.orbit || item.path ? Math.max(Math.min(this.#globe.pointOfView().altitude, 2.4), 1.6) : Math.min(this.#globe.pointOfView().altitude, 1.6);
+    if (most !== undefined) return this.#go({ lat: item.lat, lng: item.lon, altitude: Math.min(this.view.altitude, most) }, this.#still ? 0 : 900);
+    const altitude = item.mic ? 0.32 : item.orbit || item.path ? Math.max(Math.min(this.#globe.pointOfView().altitude, 2.4), 1.6) : Math.max(Math.min(this.#globe.pointOfView().altitude, 1.6), NEAR / 100 - 1);
     const fix = item.orbit && locate(item.orbit.rec, Date.now() + shown.shift);
     this.#go({ lat: fix ? fix.lat : item.lat, lng: fix ? fix.lon : item.lon, altitude }, this.#still ? 0 : 900);
   }

@@ -3,11 +3,18 @@ import type { Shape } from './model.ts';
 import { CHOSEN_REACH, LEAST, MOST, REACH, spread, type Dot } from './apart.ts';
 
 const GLOBE = 100;
+/** 地表の点の高さ（地球の半径を1とする）。近づいたときは、点と地面のずれが目立たないように低くする。 */
+export function lower<T extends Vector3>(point: T, far: number): T {
+  const length = point.length();
+  return length > 100.41 || far >= 118 ? point : point.setLength(GLOBE + Math.max((length - GLOBE) * (far - GLOBE) / 18, 0.002));
+}
+/** 点が地球の手前の側にあるとみなす、向きの差の下限。 */
+export const edgeOf = (far: number): number => GLOBE / far + Math.min(0.1, (1 - GLOBE / far) * 0.65);
 /** 重ならない位置へ動かすとき、残りの距離が約37%になるまでの時間（ミリ秒） */
 const EASE = 120;
 /** 点か見る向きが変わってから、重ならない位置を計算し続けるコマの数。その後は、次に変わるまで動かさない。 */
 const BUSY = 60;
-const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0, triangle: 6, plus: 7, drift: 8, dish: 9 };
+const SHAPES: Record<Shape, number> = { orb: 0, ring: 1, diamond: 2, target: 3, square: 4, speck: 5, arc: 0, triangle: 6, plus: 7, drift: 8, dish: 9, disc: 10, block: 11 };
 
 /** 色の文字列から赤・緑・青の値を求める。同じ色は計算し直さない。 */
 const known = new Map<string, [number, number, number]>();
@@ -81,6 +88,9 @@ const vertexShader = /* glsl */ `
     float gap = length(cameraPosition + ray * nearest) - ${GLOBE.toFixed(1)};
     vShow = smoothstep(-0.5, 0.35, gap);
 
+    float far = length(cameraPosition);
+    float high = length(place);
+    if (high < 100.41 && far < 118.0) { place *= (100.0 + max((high - 100.0) * (far - 100.0) / 18.0, 0.002)) / high; ray = place - cameraPosition; }
     gl_Position = projectionMatrix * viewMatrix * vec4(place, 1.0);
     gl_Position.xy += vec2(aShift.x, -aShift.y) * 2.0 / uSize * gl_Position.w;
     float size = clamp(aLook.w * uPixel / length(ray), aShift.z, ${MOST.toFixed(1)}) * (1.0 + vGlow * 1.15) * (1.0 + vChosen * 0.35);
@@ -107,16 +117,18 @@ const fragmentShader = /* glsl */ `
     float soft = max(fwidth(at.x), 0.02) * 1.2;
     bool ring = vShape > 0.5 && vShape < 1.5;
     bool drift = vShape > 7.5 && vShape < 8.5;
-    bool dish = vShape > 8.5;
+    bool dish = vShape > 8.5 && vShape < 9.5;
+    bool disc = vShape > 9.5 && vShape < 10.5;
+    bool block = vShape > 10.5;
     bool diamond = drift || vShape > 1.5 && vShape < 2.5;
     bool target = vShape > 2.5 && vShape < 3.5;
     bool square = vShape > 3.5 && vShape < 4.5;
     bool speck = vShape > 4.5 && vShape < 5.5;
     bool triangle = vShape > 5.5 && vShape < 6.5;
     bool plus = vShape > 6.5 && vShape < 7.5;
-    bool plain = square || speck || triangle || plus || drift || dish;
+    bool plain = square || speck || triangle || plus || drift || dish || disc || block;
 
-    float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : square ? max(abs(at.x), abs(at.y)) * 1.12
+    float edge = diamond ? (abs(at.x) + abs(at.y)) * 0.80 + r * 0.06 : square || block ? max(abs(at.x), abs(at.y)) * 1.12
       : triangle ? max(abs(at.x) * 0.866 + at.y * 0.5, -at.y) * 1.55
       : plus ? min(max(abs(at.x), abs(at.y) * 2.6), max(abs(at.y), abs(at.x) * 2.6)) * 0.92
       // 上に開いたお椀。下半分の円を、点の中心へ寄せる。
@@ -150,7 +162,7 @@ const fragmentShader = /* glsl */ `
     vec3 lit = face * body + glow * (halo + line) + vec3(mark);
     float alpha = clamp(body + shade + halo * 0.45 + line + mark, 0.0, 1.0);
     // 人工衛星は数が多いので、ほかのレイヤーの点より暗くする。三角と十字、漂流ブイのひし形、アンテナのお椀も、球の点より目立たないように少し暗くする。選んだ点と、吹き出しを出した点は元の明るさにする。
-    float calm = plain ? mix(square || speck ? 0.58 : 0.8, 1.0, max(vGlow, vChosen)) : 1.0;
+    float calm = plain ? mix(square || speck ? 0.58 : disc || block ? 1.0 : 0.8, 1.0, max(vGlow, vChosen)) : 1.0;
     gl_FragColor = vec4(lit, alpha) * vShow * calm;
   }
 `;
@@ -214,9 +226,9 @@ export class Lights {
       if (!apart) continue;
       const spot = this.#spot.set(position.x, position.y, position.z);
       // 地球の裏側と縁の近くの点は選べないので、計算に入れない。
-      if (spot.dot(camera.position) / (spot.length() * far) < GLOBE / far + 0.1) { this.#goals.delete(key); continue; }
+      if (spot.dot(camera.position) / (spot.length() * far) < edgeOf(far)) { this.#goals.delete(key); continue; }
       const size = Math.min(Math.max(radius * pixel / spot.distanceTo(camera.position), least ?? LEAST[shape]), MOST) * (1 + (this.#glow.get(key) ?? 0) * 1.15) * (chosen ? 1.35 : 1);
-      spot.applyMatrix4(view);
+      lower(spot, far).applyMatrix4(view);
       const { dx, dy } = this.#goals.get(key) ?? { dx: 0, dy: 0 };
       const dot = { x: (spot.x + 1) / 2 * width, y: (1 - spot.y) / 2 * height, half: size * (chosen ? CHOSEN_REACH : REACH[shape]), dx, dy };
       this.#goals.set(key, dot);

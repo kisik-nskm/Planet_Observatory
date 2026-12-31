@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
+import { AREA_LAYERS } from '../src/areas.ts';
 import { OrcaFeed, parseMics } from '../src/feeds/orca.ts';
 import { FAR, RADIO_QUERY, RadioFeed, parseRadio } from '../src/feeds/radio.ts';
 import { SpaceFeed, parseSpace, xrayGrade } from '../src/feeds/space.ts';
@@ -169,7 +170,7 @@ test('画面を隠すと、20秒後に取得を止めて知らせる。20秒よ�
   const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
   Object.assign(globalThis, { document: page });
   const running = new Set<LayerId>();
-  const feeds = Object.fromEntries(LAYERS.map(({ id }) => [id, {
+  const feeds = Object.fromEntries([...LAYERS, ...AREA_LAYERS].map(({ id }) => [id, {
     start: () => running.add(id), stop: () => running.delete(id), retry: () => {},
     status: () => ({ phase: 'ok', receivedAt: 0, since: 0, live: false, waiting: false }), state: () => ({ phase: 'ok', receivedAt: 0, since: 0, live: false, waiting: false, items: [] }),
   } as unknown as Feed])) as Record<LayerId, Feed>;
