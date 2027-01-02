@@ -1,6 +1,7 @@
 name: security-audit
 
 on:
+  workflow_dispatch:
   schedule:
     # 09:17 Japan Standard Time
     - cron: '17 0 * * *'
