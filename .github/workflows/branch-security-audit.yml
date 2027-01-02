@@ -1,0 +1,58 @@
+name: branch-security-audit
+
+on:
+  schedule:
+    - cron: '17 17 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+  pull-requests: read
+
+concurrency:
+  group: branch-security-audit-${{ github.event.pull_request.number || 'inventory' }}
+  cancel-in-progress: false
+
+jobs:
+  snapshots:
+    if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: OSV-Scanner を取得して検証
+        shell: bash
+        run: |
+          scanner="$RUNNER_TEMP/osv-scanner"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            --proto '=https' --proto-redir '=https' \
+            https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_amd64 \
+            --output "$scanner"
+          printf '%s  %s\n' 160c6253e2922e9e0a6a9771c5c4c40a4b3c6090b34a3cdd5e80c96cc2e4218b "$scanner" | sha256sum --check
+          chmod 0755 "$scanner"
+      - name: CI 設定の読み取り環境を分離
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-parser"
+          "$RUNNER_TEMP/ci-parser/bin/pip" install --only-binary=:all: --no-deps PyYAML==6.0.3
+      - name: 利用中の版と配備記録を確認
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_SMUDGE: '1'
+        run: |
+          "$RUNNER_TEMP/ci-parser/bin/python" -I .github/scripts/branch-audit.py
+      - name: 部分結果も保存
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: branch-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/branch-results/branches.json
+          retention-days: 14
+          if-no-files-found: error
