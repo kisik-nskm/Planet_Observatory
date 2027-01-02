@@ -1,6 +1,6 @@
 import type { Topology } from 'topojson-specification';
 import { AREAS, AREA_LAYERS, type Area } from './areas.ts';
-import { SHIP_COLORS, TRAIN_COLOR, VELO_COLORS } from './feeds/areas.ts';
+import { ROAD_COLORS, SHIP_COLORS, TRAIN_COLOR, VELO_COLORS, WALK_COLORS } from './feeds/areas.ts';
 import type { View } from './flight.ts';
 import { NEAR } from './zoom.ts';
 import { Comments, type Bounds } from './comments.ts';
@@ -88,7 +88,7 @@ function patch(parent: Element, fresh: Element[]): void {
 const LIST_LIMIT = 50;
 const NO_TRAIL: Spot[] = [];
 /** 1回の受信ごとに一覧が入れ替わるレイヤー */
-const SETS = new Set<LayerId>(['fire', 'paper', 'traffic', 'drop', 'velo', 'ship', 'train']);
+const SETS = new Set<LayerId>(['fire', 'paper', 'traffic', 'drop', 'velo', 'ship', 'train', 'road', 'walk']);
 /** 押し続けたときに、続けて変え始めるまでの時間と、1段階ごとの間隔（ミリ秒） */
 const [HOLD, REPEAT] = [400, 200];
 
@@ -389,7 +389,7 @@ export class App {
     const view = this.#areaView(area);
     this.#setRotate(false);
     // 拡大できるのは、地域の全体が入る距離の5分の1まで。
-    this.#globe.fly(view, 100 * (1 + Math.max(view.altitude * 0.2, 0.0006)), area.id);
+    this.#globe.fly(view, 100 * (1 + Math.max(view.altitude * 0.2, 0.0006)), area.map ?? area.id);
   }
 
   #areaButtons(): HTMLElement {
@@ -403,7 +403,7 @@ export class App {
     return [
       ...area.layers.map((id) => {
         const info = layerInfo(id);
-        return h('div', { class: 'area-layer' }, h('p', { class: 'area-name' }, h('b', {}, area.layers.length > 1 ? info.name : '貸し出し場所'), mark(info.name, info.about), h('span', { class: 'kind' }, info.kind)), this.#status(info), this.#scope(id), this.#legend(id));
+        return h('div', { class: 'area-layer' }, h('p', { class: 'area-name' }, h('b', {}, area.what ?? info.name), mark(info.name, info.about), h('span', { class: 'kind' }, info.kind)), this.#status(info), this.#scope(id), this.#legend(id));
       }),
       this.#areaButtons(),
     ];
@@ -833,6 +833,8 @@ export class App {
       case 'velo': return rows(VELO_COLORS.map(({ color, name }) => [color, name]));
       case 'ship': return rows(SHIP_COLORS.map(({ color, name }) => [color, name]));
       case 'train': return rows([[TRAIN_COLOR, '列車']]);
+      case 'road': return rows(ROAD_COLORS.map(({ color, name }) => [color, name]));
+      case 'walk': return rows(WALK_COLORS.map(({ color, name }) => [color, name]));
       case 'drop': return rows([[DROP_COLORS.open, '終わりの記録なし'], [DROP_COLORS.ended, '終わった急減']]);
     }
   }
@@ -887,7 +889,7 @@ export class App {
       h('h3', {}, left.title),
       h('ul', { class: 'tally' }, ...left.rows.map(([name, count]) => h('li', {}, h('span', {}, name), h('b', {}, `${count}件`)))),
     ] : [];
-    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', signal: '新しい順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順', velo: '', ship: '', train: '' }[id];
+    const placedTitle = { sonde: '高い順', quake: '新しい順', wiki: '場所のある記事', osm: '新しい順', radio: '遠い順', signal: '新しい順', orca: '報告の多い順', buoy: '3日間の移動が大きい順', fire: '検出の多い順', paper: '論文の多い順', traffic: '割合の大きい順', drop: '新しい順', velo: '', ship: '', train: '', road: '', walk: '' }[id];
     const scope = this.#scope(id);
     return [status, ...scope ? [scope] : [], ...section(placedTitle, placed), ...tally, ...id === 'drop' ? section('地図に出していないもの', unplaced, '件') : section('場所のない記事', unplaced)];
   }
@@ -902,7 +904,7 @@ export class App {
         ...area.layers.length > 1 ? [h('h3', {}, info.name)] : [],
         this.#status(info), ...[this.#scope(id)].filter((each) => each !== false),
         ...numbers ? [h('dl', { class: 'numbers' }, ...numbers.map(([name, value, unit]) => h('div', {}, h('dt', {}, name), h('dd', {}, h('b', {}, value), unit))))] : [],
-        ...items.length === 0 ? [] : [h('h3', {}, id === 'velo' ? '自転車の多い順' : '速い順', h('small', {}, items.length > most ? `${items.length.toLocaleString('ja-JP')}${info.unit}のうち${most}` : `${items.length}${info.unit}`))],
+        ...items.length === 0 ? [] : [h('h3', {}, area.order, h('small', {}, items.length > most ? `${items.length.toLocaleString('ja-JP')}${info.unit}のうち${most}` : `${items.length}${info.unit}`))],
         h('ul', { class: 'rows' }, ...items.slice(0, most).map((item) => h('li', {}, this.#row(item)))),
       ];
     });

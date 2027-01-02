@@ -17,7 +17,7 @@ import { SignalFeed } from './feeds/signal.ts';
 import { SondeFeed } from './feeds/sonde.ts';
 import { SpaceFeed } from './feeds/space.ts';
 import { WikiFeed } from './feeds/wiki.ts';
-import { shipSource, trainSource, veloSource } from './feeds/areas.ts';
+import { roadSource, shipSource, trainSource, veloSource, walkSource } from './feeds/areas.ts';
 import { Hub } from './hub.ts';
 import type { LayerId } from './model.ts';
 import { countryFinder, countryIndex } from './places.ts';
@@ -66,6 +66,8 @@ const hub = new Hub((changed) => ({
   velo: new SetFeed(changed('velo'), veloSource()),
   ship: new SetFeed(changed('ship'), shipSource()),
   train: new SetFeed(changed('train'), trainSource()),
+  road: new SetFeed(changed('road'), roadSource()),
+  walk: new SetFeed(changed('walk'), walkSource()),
 }), (id, state) => app.setLayer(id, state), () => app.quiet());
 
 for (const id of off) hub.setOn(id, false);

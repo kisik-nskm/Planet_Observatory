@@ -28,9 +28,9 @@ afterEach(() => { mock.timers.reset(); mock.restoreAll(); });
 // ---- 地域とレイヤー ----
 
 test('地域ごとのレイヤーには情報と地図があり、世界のレイヤーの一覧には混ざらない', () => {
-  for (const { id, layers, box: [south, west, north, east] } of AREAS) {
+  for (const { id, map, layers, box: [south, west, north, east] } of AREAS) {
     assert.ok(layers.every((layer) => layerInfo(layer) && !LAYERS.some((each) => each.id === layer)));
-    const levels = (maps as unknown as Record<string, number[][]>)[id];
+    const levels = (maps as unknown as Record<string, number[][]>)[map ?? id];
     assert.ok(levels.every(([, w, s, e, n]) => w <= west && s <= south && e >= east && n >= north), `${id} の地図は、ズームする範囲を含む`);
   }
   assert.deepEqual(AREA_LAYERS.map(({ id }) => id).sort(), AREAS.flatMap(({ layers }) => layers).sort());
@@ -177,5 +177,5 @@ test('地図のファイルは、maps.json の範囲にすべてあり、読め�
 
 test('地域のデータの取得先は、_headers で許可している', () => {
   const headers = readFileSync('public/_headers', 'utf8');
-  for (const host of ['opendata.paris.fr', 'meri.digitraffic.fi', 'rata.digitraffic.fi']) assert.ok(headers.includes(`https://${host} `));
+  for (const host of ['opendata.paris.fr', 'meri.digitraffic.fi', 'rata.digitraffic.fi', 'tie.digitraffic.fi', 'data.melbourne.vic.gov.au']) assert.ok(headers.includes(`https://${host} `));
 });
