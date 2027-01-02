@@ -7,7 +7,7 @@ import type { Article } from './news.ts';
 export type Mode = 'earth' | 'humanity';
 /** 地球儀の点の形。色だけに頼らず、レイヤーを見分けるため。 */
 export type Shape = 'orb' | 'ring' | 'diamond' | 'target' | 'square' | 'speck' | 'arc' | 'triangle' | 'plus' | 'drift' | 'dish' | 'disc' | 'block';
-export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'signal' | 'orca' | 'buoy' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop' | 'velo' | 'ship' | 'train';
+export type LayerId = 'sonde' | 'quake' | 'aurora' | 'space' | 'satellite' | 'radio' | 'signal' | 'orca' | 'buoy' | 'fire' | 'news' | 'wiki' | 'osm' | 'paper' | 'traffic' | 'drop' | 'velo' | 'ship' | 'train' | 'road' | 'walk';
 
 /** レイヤーの取得の状態。late は更新間隔の2倍を過ぎたもの。 */
 export type Phase = 'loading' | 'ok' | 'late' | 'error';

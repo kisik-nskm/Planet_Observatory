@@ -5,7 +5,7 @@
 // 提供元に負担をかけないため、定期実行しない。人の名前や IP アドレスは出力しない。
 
 import { randomUUID } from 'node:crypto';
-import { AIS_URL, TRAINS_URL, VELO_URL, parseShips, parseTrains, parseVelo } from '../src/feeds/areas.ts';
+import { AIS_URL, ROAD_URL, SENSORS_URL, TRAINS_URL, VELO_URL, WALKS_URL, parseRoad, parseShips, parseTrains, parseVelo, parseWalk } from '../src/feeds/areas.ts';
 import { parseAurora } from '../src/feeds/aurora.ts';
 import { buoySet, parseFixes } from '../src/feeds/buoy.ts';
 import { changesetUrl, parseChangesets, parseSequence } from '../src/feeds/osm.ts';
@@ -194,14 +194,21 @@ async function paris() {
 }
 
 async function digitraffic() {
-  const [locations, vessels, rows] = await Promise.all([`${AIS_URL}/locations?from=${Date.now() - 30 * 60_000}`, `${AIS_URL}/vessels`, TRAINS_URL].map(json));
+  const [locations, vessels, rows, works] = await Promise.all([`${AIS_URL}/locations?from=${Date.now() - 30 * 60_000}`, `${AIS_URL}/vessels`, TRAINS_URL, ROAD_URL].map(json));
   const ships = parseShips(locations, new Map(vessels.map(({ mmsi, shipType }) => [mmsi, shipType])), () => 0, Date.now()).items;
   const trains = parseTrains(rows, Date.now()).items;
   check(ships.length > 0 && trains.length > 0, '船か列車を読めない');
-  return { 船: ships.length, 列車: trains.length, 新しさ: minutesAgo([...ships, ...trains].map(({ at }) => at)) };
+  check(Array.isArray(works.features), '道路の作業を読めない');
+  return { 船: ships.length, 列車: trains.length, 道路の作業: parseRoad(works, Date.now()).items.length, 新しさ: minutesAgo([...ships, ...trains].map(({ at }) => at)) };
 }
 
-const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms, satnogs, paris, digitraffic };
+async function melbourne() {
+  const { items, observed } = parseWalk(...await Promise.all([SENSORS_URL, WALKS_URL].map(json)), Date.now());
+  check(items.length > 0, '歩行者のセンサーを読めない');
+  return { センサー: items.length, 新しさ: minutesAgo([observed]) };
+}
+
+const sources = { sondehub, usgs, noaa, space, celestrak, wspr, orcasound, osmc, gdelt, wikimedia, osm, crossref, firms, satnogs, paris, digitraffic, melbourne };
 const results = await Promise.allSettled(Object.values(sources).map((run) => run()));
 Object.keys(sources).forEach((name, index) => {
   const { status, value, reason } = results[index];
